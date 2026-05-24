@@ -1,0 +1,129 @@
+"""
+Default configuration for GNN-MoE.
+All hyperparameters from arXiv:2511.04008.
+"""
+
+from dataclasses import dataclass, field
+from typing import List, Optional
+
+
+@dataclass
+class ModelConfig:
+    # Backbone
+    backbone: str = "ViT-B-16"                # CLIP ViT-B/16
+    pretrained: str = "laion2b_s34b_b88k"     # LAION-2B pretrained weights
+    embed_dim: int = 768                       # ViT-B hidden dimension
+    num_patches: int = 196                     # 14x14 patch grid
+    patch_grid_size: int = 14                  # sqrt(num_patches)
+    num_encoder_blocks: int = 12               # ViT-B has 12 blocks
+    num_heads: int = 12                        # ViT-B attention heads
+    image_size: int = 224                      # input resolution
+
+    # GNN-MoE placement
+    # "alternating" = place GNN-MoE at blocks 1,3,5,7,9,11 (0-indexed)
+    moe_block_indices: List[int] = field(
+        default_factory=lambda: [1, 3, 5, 7, 9, 11]
+    )
+    # Which projections to replace: "qkv" means replace the QKV linear
+    moe_target: str = "qkv"
+
+    # Experts
+    num_experts: int = 4                       # Ne = 4
+    expert_ranks: List[int] = field(
+        default_factory=lambda: [1, 2, 4, 8]  # r_i for each expert
+    )
+    phm_dim: int = 128                         # dphm, PHM factorization dimension
+
+    # GNN Router
+    gnn_type: str = "GCN"                      # GCN | GAT | SAGE
+    gnn_hidden_dim: int = 256                  # GNN hidden dimension
+    gnn_num_layers: int = 2                    # number of GNN layers
+    gnn_dropout: float = 0.1                   # dropout in GNN
+
+    # Graph construction
+    graph_type: str = "radius"                 # spatial | radius | full
+    radius_threshold: float = 2.0              # r_th for radius graph
+
+    # Noisy gating
+    noise_std: float = 1.0                     # ε_noise std for exploration
+    temperature: float = 1.0                   # τ for softmax temperature
+
+
+@dataclass
+class TrainConfig:
+    # Optimizer
+    optimizer: str = "adamw"
+    lr: float = 1e-4
+    weight_decay: float = 1e-5
+    betas: tuple = (0.9, 0.999)
+
+    # Schedule
+    epochs: int = 8
+    batch_size: int = 32
+    num_workers: int = 4
+
+    # Loss
+    lambda_aux: float = 0.01                   # auxiliary loss weight
+
+    # Reproducibility
+    seeds: List[int] = field(
+        default_factory=lambda: [0, 1, 2]      # 3 random seeds
+    )
+
+    # Logging
+    log_interval: int = 50
+    eval_interval: int = 1                     # evaluate every N epochs
+    save_checkpoints: bool = True
+    output_dir: str = "./outputs"
+
+
+@dataclass
+class DataConfig:
+    data_dir: str = "./data"
+    dataset: str = "OfficeHome"                # PACS|VLCS|OfficeHome|TerraIncognita|DomainNet
+    test_domain: int = 0                       # leave-one-domain-out index
+    val_fraction: float = 0.2                  # fraction of train for validation
+    augmentation: bool = True                  # standard data augmentation
+
+
+# Dataset metadata
+DATASET_INFO = {
+    "PACS": {
+        "num_classes": 7,
+        "domains": ["photo", "art_painting", "cartoon", "sketch"],
+        "num_domains": 4,
+    },
+    "VLCS": {
+        "num_classes": 5,
+        "domains": ["VOC2007", "LabelMe", "Caltech101", "SUN09"],
+        "num_domains": 4,
+    },
+    "OfficeHome": {
+        "num_classes": 65,
+        "domains": ["Art", "Clipart", "Product", "Real_World"],
+        "num_domains": 4,
+    },
+    "TerraIncognita": {
+        "num_classes": 10,
+        "domains": ["L100", "L38", "L43", "L46"],
+        "num_domains": 4,
+    },
+    "DomainNet": {
+        "num_classes": 345,
+        "domains": ["clipart", "infograph", "painting", "quickdraw", "real", "sketch"],
+        "num_domains": 6,
+    },
+}
+
+
+@dataclass
+class Config:
+    model: ModelConfig = field(default_factory=ModelConfig)
+    train: TrainConfig = field(default_factory=TrainConfig)
+    data: DataConfig = field(default_factory=DataConfig)
+
+    def __post_init__(self):
+        info = DATASET_INFO[self.data.dataset]
+        self.num_classes = info["num_classes"]
+        self.num_domains = info["num_domains"]
+        self.domain_names = info["domains"]
