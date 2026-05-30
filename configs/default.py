@@ -53,14 +53,28 @@ class ModelConfig:
 class TrainConfig:
     # Optimizer
     optimizer: str = "adamw"
-    lr: float = 1e-4
+    lr: float = 1e-4                           # base LR (router + experts)
+    lr_classifier: Optional[float] = None      # None -> falls back to lr (no behavior change)
     weight_decay: float = 1e-5
     betas: tuple = (0.9, 0.999)
+    fused_optimizer: bool = True               # use fused AdamW on CUDA (torch>=2)
 
     # Schedule
     epochs: int = 8
-    batch_size: int = 32
-    num_workers: int = 4
+    batch_size: int = 32                        # per-GPU batch size under DDP
+    num_workers: int = 4                        # per-GPU process workers
+    persistent_workers: bool = True
+    prefetch_factor: int = 2
+
+    # Mixed precision / memory (T4 = Turing -> FP16)
+    amp: bool = True                            # torch.cuda.amp autocast + GradScaler
+    grad_checkpoint: bool = False              # gradient checkpointing on the ViT path
+    grad_clip: float = 1.0
+
+    # Distributed
+    distributed: bool = True                    # auto-disabled when <2 GPUs or --no_distributed
+    num_gpus: Optional[int] = None             # None -> torch.cuda.device_count()
+    master_port: int = 29500
 
     # Loss
     lambda_aux: float = 0.01                   # auxiliary loss weight
@@ -69,6 +83,10 @@ class TrainConfig:
     seeds: List[int] = field(
         default_factory=lambda: [0, 1, 2]      # 3 random seeds
     )
+    deterministic: bool = False                # True kills perf; only for debugging
+
+    # Resume
+    resume: Optional[str] = None               # path to checkpoint to resume from
 
     # Logging
     log_interval: int = 50

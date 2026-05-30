@@ -101,23 +101,19 @@ class KroneckerExpert(nn.Module):
         # Reshape x into blocks: [B, N, n_in, phm_dim]
         x_blocks = x.view(B, N, self.n_in, self.phm_dim)
 
-        output = torch.zeros(B, N, self.n_out, self.phm_dim,
-                             device=x.device, dtype=x.dtype)
-
+        # Sum the Kronecker terms. Equivalent to the previous
+        #   xs = x_blocks @ S_k ; out += (xs^T @ A_k^T)^T
+        # but expressed as a single contraction per term:
+        #   out_k[b,n,o,p] = sum_{i,q} x[b,n,i,q] * S_k[q,p] * A_k[o,i]
+        # Per-term intermediates stay small ([B,N,n_in,phm_dim]), so memory is
+        # the same as the original loop while dropping the explicit permutes.
+        out = None
         for k in range(self.rank):
-            # Step 1: Apply S_k to each block: [B, N, n_in, phm_dim] @ [phm_dim, phm_dim]
-            # → [B, N, n_in, phm_dim]
-            xs = torch.matmul(x_blocks, self.S[k])
-
-            # Step 2: Apply A_k to mix blocks: [n_out, n_in] @ [B, N, n_in, phm_dim]
-            # Transpose for matmul: [B, N, phm_dim, n_in] @ [n_in, n_out] → [B, N, phm_dim, n_out]
-            # Then transpose back
-            xs_t = xs.permute(0, 1, 3, 2)  # [B, N, phm_dim, n_in]
-            out_t = torch.matmul(xs_t, self.A[k].t())  # [B, N, phm_dim, n_out]
-            output += out_t.permute(0, 1, 3, 2)  # [B, N, n_out, phm_dim]
+            out_k = torch.einsum("bniq,qp,oi->bnop", x_blocks, self.S[k], self.A[k])
+            out = out_k if out is None else out + out_k
 
         # Reshape back to [B, N, D]
-        output = output.reshape(B, N, self.out_features)
+        output = out.reshape(B, N, self.out_features)
         return output
 
     @property

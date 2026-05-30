@@ -57,8 +57,8 @@ def evaluate_detailed(model, test_loader, device, num_classes):
     all_labels = []
 
     for images, labels in test_loader:
-        images = images.to(device)
-        labels = labels.to(device)
+        images = images.to(device, non_blocking=True)
+        labels = labels.to(device, non_blocking=True)
 
         outputs = model(images)
         logits = outputs["logits"]
@@ -179,7 +179,8 @@ def main():
         acc_meter = AccuracyMeter()
         model.eval()
         for images, labels in test_loader:
-            images, labels = images.to(device), labels.to(device)
+            images = images.to(device, non_blocking=True)
+            labels = labels.to(device, non_blocking=True)
             outputs = model(images)
             acc_meter.update(outputs["logits"], labels)
 

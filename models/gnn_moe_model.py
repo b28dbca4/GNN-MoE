@@ -16,6 +16,7 @@ Forward flow:
 
 import torch
 import torch.nn as nn
+import torch.utils.checkpoint as checkpoint
 from .backbone import CLIPViTBackbone
 from .graph_builder import GraphBuilder
 from .gnn_moe_layer import GNNMoELayer
@@ -57,8 +58,21 @@ class GNNMoEModel(nn.Module):
             nn.Linear(mc.embed_dim, config.num_classes),
         )
 
+        # Gradient checkpointing on the per-block ViT path (off by default).
+        self.use_grad_checkpoint = False
+
         # Print parameter summary
         self._print_param_summary()
+
+    def gradient_checkpointing_enable(self, enable: bool = True):
+        """
+        Toggle activation checkpointing for the encoder-block loop.
+
+        Recomputes each block's forward during backward to cut activation memory
+        (helps on 16GB T4). Frozen blocks still benefit because their activations
+        feed the downstream trainable GNN-MoE layers.
+        """
+        self.use_grad_checkpoint = enable
 
     def _inject_moe_layers(self, mc):
         """
@@ -139,6 +153,7 @@ class GNNMoEModel(nn.Module):
 
         # 3. Forward through encoder blocks
         all_routing_logits = []
+        do_ckpt = self.use_grad_checkpoint and self.training
 
         for block_idx in range(self.backbone.num_blocks):
             block_key = str(block_idx)
@@ -146,13 +161,27 @@ class GNNMoEModel(nn.Module):
             if block_key in self.moe_layers:
                 # This block has a GNN-MoE layer
                 # We need to modify the attention computation
-                x, routing_logits = self._forward_moe_block(
-                    x, block_idx, edge_index
-                )
+                if do_ckpt:
+                    x, routing_logits = checkpoint.checkpoint(
+                        self._forward_moe_block, x, block_idx, edge_index,
+                        use_reentrant=False,
+                    )
+                else:
+                    x, routing_logits = self._forward_moe_block(
+                        x, block_idx, edge_index
+                    )
                 all_routing_logits.append(routing_logits)
             else:
-                # Standard frozen block
-                x = self.backbone.forward_block(x, block_idx)
+                # Standard frozen block. Only checkpoint once x is on the grad
+                # path (i.e., after the first trainable MoE block) — earlier
+                # frozen blocks have no gradient to recompute.
+                if do_ckpt and x.requires_grad:
+                    x = checkpoint.checkpoint(
+                        self.backbone.forward_block, x, block_idx,
+                        use_reentrant=False,
+                    )
+                else:
+                    x = self.backbone.forward_block(x, block_idx)
 
         # 4. Final layer norm
         x = self.backbone.forward_final(x)
@@ -240,7 +269,11 @@ class GNNMoEModel(nn.Module):
 
     def get_trainable_param_groups(self):
         """
-        Return parameter groups for different learning rates if needed.
+        Return parameter groups for differential learning rates.
+
+        Router + experts use `train.lr`; the classifier head uses
+        `train.lr_classifier` when set (otherwise it falls back to `train.lr`,
+        preserving the original single-LR behavior).
         """
         moe_params = []
         classifier_params = []
@@ -253,7 +286,12 @@ class GNNMoEModel(nn.Module):
             else:
                 moe_params.append(param)
 
+        lr = self.config.train.lr
+        lr_classifier = getattr(self.config.train, "lr_classifier", None)
+        if lr_classifier is None:
+            lr_classifier = lr
+
         return [
-            {"params": moe_params, "lr": self.config.train.lr},
-            {"params": classifier_params, "lr": self.config.train.lr},
+            {"params": moe_params, "lr": lr},
+            {"params": classifier_params, "lr": lr_classifier},
         ]

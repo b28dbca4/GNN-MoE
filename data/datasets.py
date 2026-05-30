@@ -13,11 +13,12 @@ The loader creates train/val/test splits using leave-one-domain-out protocol.
 import os
 import torch
 from torch.utils.data import Dataset, DataLoader, Subset, ConcatDataset
+from torch.utils.data.distributed import DistributedSampler
 from torchvision import transforms
 from PIL import Image
 import random
 import math
-from typing import Tuple, List, Dict
+from typing import Tuple, List, Dict, Any
 
 
 # ============================================================
@@ -304,28 +305,68 @@ class DGDataset:
         self,
         batch_size: int = 32,
         num_workers: int = 4,
+        distributed: bool = False,
+        rank: int = 0,
+        world_size: int = 1,
+        persistent_workers: bool = True,
+        prefetch_factor: int = 2,
     ) -> Tuple[DataLoader, DataLoader, DataLoader]:
-        """Create DataLoaders for train/val/test."""
+        """
+        Create DataLoaders for train/val/test.
+
+        When `distributed` is True, each split is sharded with a DistributedSampler
+        (train shuffled, val/test not). The samplers are stored on `self` so the
+        caller can invoke `self.train_sampler.set_epoch(epoch)` each epoch.
+        Existing single-GPU callers (just batch_size/num_workers) are unaffected.
+        """
+        # Build samplers (None => default sampler/shuffle behavior)
+        if distributed:
+            self.train_sampler = DistributedSampler(
+                self.train_dataset, num_replicas=world_size, rank=rank,
+                shuffle=True, drop_last=True,
+            )
+            self.val_sampler = DistributedSampler(
+                self.val_dataset, num_replicas=world_size, rank=rank,
+                shuffle=False, drop_last=False,
+            )
+            self.test_sampler = DistributedSampler(
+                self.test_dataset, num_replicas=world_size, rank=rank,
+                shuffle=False, drop_last=False,
+            )
+        else:
+            self.train_sampler = None
+            self.val_sampler = None
+            self.test_sampler = None
+
+        # persistent_workers / prefetch_factor are only valid with num_workers > 0
+        loader_kwargs: Dict[str, Any] = {"pin_memory": True}
+        if num_workers > 0:
+            loader_kwargs["persistent_workers"] = persistent_workers
+            loader_kwargs["prefetch_factor"] = prefetch_factor
+
         train_loader = DataLoader(
             self.train_dataset,
             batch_size=batch_size,
-            shuffle=True,
+            shuffle=(self.train_sampler is None),
+            sampler=self.train_sampler,
             num_workers=num_workers,
-            pin_memory=True,
             drop_last=True,
+            **loader_kwargs,
         )
         val_loader = DataLoader(
             self.val_dataset,
             batch_size=batch_size,
             shuffle=False,
+            sampler=self.val_sampler,
             num_workers=num_workers,
-            pin_memory=True,
+            **loader_kwargs,
         )
         test_loader = DataLoader(
             self.test_dataset,
             batch_size=batch_size,
             shuffle=False,
+            sampler=self.test_sampler,
             num_workers=num_workers,
-            pin_memory=True,
+            **loader_kwargs,
         )
         return train_loader, val_loader, test_loader

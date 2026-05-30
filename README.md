@@ -13,26 +13,58 @@ Re-implementation of "GNN-MoE: Context-Aware Patch Routing using GNNs for Parame
 ## Setup
 
 ```bash
-pip install torch torchvision timm open_clip_torch
-pip install torch_geometric torch_scatter torch_sparse
-pip install wilds  # optional, for some datasets
+pip install -r requirements.txt
+```
+
+On **Kaggle (2× T4)** run the one-shot setup instead — it checks the GPUs,
+installs `torch_geometric` against the preinstalled torch/CUDA, and extracts PACS:
+
+```bash
+bash setup_kaggle.sh
 ```
 
 ## Quick Start
 
 ```bash
-# Download datasets
+# Download datasets (or use setup_kaggle.sh for PACS)
 python scripts/download_data.py --data_dir ./data
 
-# Train on OfficeHome (leave domain 0 out)
-python train.py --dataset OfficeHome --test_domain 0 --gnn_type GCN
+# --- Dual T4 (Kaggle) ---
+# A) Automatic: one process per GPU (no torchrun needed)
+python train.py --dataset PACS --test_domain 0 --gnn_type GCN
 
-# Run full benchmark (all domains, 3 seeds)
+# B) Via torchrun
+torchrun --nproc_per_node=2 train.py --dataset PACS --test_domain 0 --gnn_type GCN
+
+# --- Single GPU / CPU fallback ---
+python train.py --dataset OfficeHome --test_domain 0 --gnn_type GCN --no_distributed
+
+# Memory-tight (16GB T4): mixed precision is ON by default; add checkpointing
+python train.py --dataset DomainNet --test_domain 0 --grad_checkpoint --batch_size 16
+
+# Resume from a checkpoint
+python train.py --dataset PACS --test_domain 0 --resume outputs/PACS_domain0_GCN_radius_seed0/best_model.pt
+
+# Run full benchmark (all domains, 3 seeds) — each run auto-uses both T4s
 python scripts/run_benchmark.py --dataset OfficeHome --gnn_type GCN
 
 # Ablation: GNN type comparison
 python scripts/run_ablation.py --ablation gnn_type --dataset OfficeHome
 ```
+
+### Multi-GPU & performance flags
+
+| Flag | Default | Effect |
+|------|---------|--------|
+| (auto) | on | DDP across all visible GPUs via `mp.spawn` (or `torchrun`) |
+| `--no_distributed` | off | force single-GPU / CPU |
+| `--no_amp` | off | disable FP16 mixed precision (AMP is on by default) |
+| `--grad_checkpoint` | off | gradient checkpointing on the ViT path (lower VRAM) |
+| `--no_fused` | off | disable fused AdamW |
+| `--lr_classifier` | `=lr` | separate LR for the classifier head |
+| `--num_workers` | 4 | DataLoader workers per GPU process |
+| `--resume PATH` | – | restore model/optimizer/scaler/epoch |
+| `--deterministic` | off | deterministic cuDNN (slow; debugging only) |
 
 ## Project Structure
 

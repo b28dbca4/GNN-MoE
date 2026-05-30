@@ -1,23 +1,31 @@
-# Core
+# ============================================================
+# GNN-MoE requirements (pinned for reproducibility)
+#
+# NOTE for Kaggle: torch / torchvision are preinstalled with a CUDA build
+# matched to the 2x T4 image — do NOT reinstall them (it breaks CUDA). The
+# pins below are lower bounds for those two; the rest are exact pins.
+# ============================================================
+
+# Core (use Kaggle's preinstalled CUDA build; 2.0+ required for fused AdamW,
+# torch.amp, and use_reentrant=False gradient checkpointing)
 torch>=2.0.0
 torchvision>=0.15.0
 
 # Vision Transformer backbone
-timm>=0.9.0
-open_clip_torch>=2.20.0
+timm==0.9.16
+open_clip_torch==2.24.0
 
-# Graph Neural Networks
-torch_geometric>=2.4.0
-torch_scatter
-torch_sparse
+# Graph Neural Networks (PyG 2.4+ runs GCN/GAT/SAGE without compiled extras;
+# torch_scatter/torch_sparse are optional speedups — see setup_kaggle.sh)
+torch_geometric==2.5.3
 
 # Dataset download
-gdown>=4.7.0
+gdown==5.2.0
 
 # Utilities
-numpy>=1.24.0
-Pillow>=9.0.0
-tqdm>=4.60.0
+numpy==1.26.4
+Pillow==10.3.0
+tqdm==4.66.4
 
-# Optional: logging
-# wandb>=0.15.0
+# Optional: experiment logging
+# wandb==0.17.0

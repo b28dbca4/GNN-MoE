@@ -119,6 +119,11 @@ class GNNRouter(nn.Module):
         self.noise_std = noise_std
         self.temperature = temperature
 
+        # Cache for batched edge_index keyed by (B, N, device, edge_id).
+        # The patch graph is identical for every sample, so we only need to
+        # replicate-and-offset it once per (batch_size, device).
+        self._edge_cache = {}
+
         # CLS token router (simple linear)
         self.cls_router = nn.Linear(embed_dim, num_experts)
 
@@ -131,6 +136,29 @@ class GNNRouter(nn.Module):
             num_layers=num_layers,
             dropout=dropout,
         )
+
+    def _get_batched_edge_index(
+        self, edge_index: torch.Tensor, B: int, N: int
+    ) -> torch.Tensor:
+        """
+        Replicate the single-graph `edge_index` [2, E] into a block-diagonal
+        batched edge_index [2, B*E] where sample b is offset by b*N nodes.
+
+        Cached per (B, N, device): the patch graph is fixed for the model's
+        lifetime, so the replicated index is constant for a given batch size.
+        """
+        key = (B, N, str(edge_index.device))
+        cached = self._edge_cache.get(key)
+        if cached is not None:
+            return cached
+
+        E = edge_index.shape[1]
+        # offsets: [B*E] = [0,..,0, N,..,N, 2N,..]  (each graph's node offset)
+        offsets = (torch.arange(B, device=edge_index.device) * N).repeat_interleave(E)
+        # tile edges B times along the edge axis, then add per-edge node offset
+        batched = edge_index.repeat(1, B) + offsets.unsqueeze(0)
+        self._edge_cache[key] = batched
+        return batched
 
     def forward(
         self,
@@ -170,13 +198,10 @@ class GNNRouter(nn.Module):
         # Flatten batch for PyG: [B*N, D]
         x_flat = x_patches.reshape(B * N, -1)
 
-        # Expand edge_index for batched graphs
-        # Each sample gets its own copy of the graph, offset by N
-        edge_indices = []
-        for b in range(B):
-            offset = b * N
-            edge_indices.append(edge_index + offset)
-        batched_edge_index = torch.cat(edge_indices, dim=1)
+        # Expand edge_index for batched graphs: each sample gets its own copy of
+        # the graph, offset by N. Vectorized + cached (identical to the previous
+        # per-sample Python loop, but built once per (B, N, device)).
+        batched_edge_index = self._get_batched_edge_index(edge_index, B, N)
 
         # GNN forward
         patch_logits_flat = self.gnn_router(x_flat, batched_edge_index)  # [B*N, Ne]
