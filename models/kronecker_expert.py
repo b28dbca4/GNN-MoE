@@ -2,8 +2,8 @@
 Kronecker-factorized adapter expert using PHM (Parameterized Hypercomplex Multiplication).
 
 Each expert produces a weight matrix ΔW via Kronecker products of smaller learned matrices.
-This is parameter-efficient: instead of learning a full D×D matrix,
-we learn PHM factors of size (dphm × rank) and (D/dphm × D/dphm).
+This is parameter-efficient: instead of learning a full Din×Dout matrix,
+we learn PHM factors over input/output blocks and a shared block transform.
 
 Reference: PHM layers from "Parameterization of Hypercomplex Multiplications" (Le et al., 2021)
 Applied in GNN-MoE with different ranks per expert for diversity.
@@ -21,20 +21,20 @@ class KroneckerExpert(nn.Module):
     """
     A single Kronecker-factorized adapter expert.
 
-    The weight matrix H ∈ R^(D×D) is parameterized as:
+    The weight matrix H ∈ R^(Din×Dout) is parameterized as:
         H = Σ_{k=1}^{r} (A_k ⊗ S_k)
 
     where:
-        A_k ∈ R^(n×n) is a "mixing" matrix (n = D / dphm)
+        A_k ∈ R^(n_out×n_in) is a block mixing matrix
         S_k ∈ R^(dphm × dphm) is a "shared" factor
         r = rank of this expert
 
-    Total params per expert = r * (n^2 + dphm^2)
-    Much less than D^2 for a full linear layer.
+    Total params per expert = r * (n_out*n_in + dphm^2).
+    Much less than Din*Dout for a full linear layer.
 
     Args:
         in_features: input dimension D (e.g., 768 for ViT-B)
-        out_features: output dimension D (same as in_features for adapter)
+        out_features: output dimension Dout
         rank: number of Kronecker summation terms (higher = more capacity)
         phm_dim: the "block size" for PHM factorization (e.g., 128)
     """
@@ -94,7 +94,7 @@ class KroneckerExpert(nn.Module):
             x: [B, N, D] input features (batch, num_patches, embed_dim)
 
         Returns:
-            output: [B, N, D] adapted features
+            output: [B, N, Dout] adapted features
         """
         B, N, D = x.shape
 
@@ -112,7 +112,7 @@ class KroneckerExpert(nn.Module):
             out_k = torch.einsum("bniq,qp,oi->bnop", x_blocks, self.S[k], self.A[k])
             out = out_k if out is None else out + out_k
 
-        # Reshape back to [B, N, D]
+        # Reshape back to [B, N, Dout]
         output = out.reshape(B, N, self.out_features)
         return output
 
@@ -128,6 +128,7 @@ class ExpertSet(nn.Module):
 
     Args:
         embed_dim: feature dimension D
+        out_features: expert output dimension Dout. Defaults to embed_dim.
         num_experts: Ne (default 4)
         expert_ranks: list of ranks, one per expert (default [1,2,4,8])
         phm_dim: PHM block dimension (default 128)
@@ -136,6 +137,7 @@ class ExpertSet(nn.Module):
     def __init__(
         self,
         embed_dim: int = 768,
+        out_features: int = None,
         num_experts: int = 4,
         expert_ranks: list = None,
         phm_dim: int = 128,
@@ -146,11 +148,15 @@ class ExpertSet(nn.Module):
         assert len(expert_ranks) == num_experts, \
             f"Need {num_experts} ranks, got {len(expert_ranks)}"
 
+        if out_features is None:
+            out_features = embed_dim
+
         self.num_experts = num_experts
+        self.out_features = out_features
         self.experts = nn.ModuleList([
             KroneckerExpert(
                 in_features=embed_dim,
-                out_features=embed_dim,
+                out_features=out_features,
                 rank=r,
                 phm_dim=phm_dim,
             )

@@ -6,7 +6,7 @@ Output = X @ W0 + Σ_i G(X)_i ⊙ Expert_i(X)
 Where:
   - W0: frozen pretrained weights (original QKV projection)
   - G(X)_i: routing weight for expert i from GNN router
-  - Expert_i: Kronecker adapter expert
+  - Expert_i: Kronecker adapter expert with output dim matching W0
   - ⊙: element-wise multiplication (broadcast over features)
 """
 
@@ -57,6 +57,7 @@ class GNNMoELayer(nn.Module):
 
         self.embed_dim = embed_dim
         self.num_experts = num_experts
+        self.out_features = frozen_linear.out_features
 
         # Store reference to frozen linear (do NOT add to parameters)
         self.frozen_linear = frozen_linear
@@ -75,21 +76,16 @@ class GNNMoELayer(nn.Module):
             temperature=temperature,
         )
 
-        # Expert set: output dim matches frozen_linear output
-        out_features = frozen_linear.out_features
+        # Expert set: output dim matches frozen_linear output directly.
+        # For combined QKV this makes each expert produce D -> 3D deltas,
+        # avoiding any extra full-rank trainable projection.
         self.experts = ExpertSet(
             embed_dim=embed_dim,
+            out_features=self.out_features,
             num_experts=num_experts,
             expert_ranks=expert_ranks,
             phm_dim=phm_dim,
         )
-
-        # If frozen_linear projects to a different dim (e.g., QKV = 3*D),
-        # experts also need to match. Handle via projection.
-        self.needs_projection = (out_features != embed_dim)
-        if self.needs_projection:
-            self.expert_proj = nn.Linear(embed_dim, out_features, bias=False)
-            nn.init.zeros_(self.expert_proj.weight)
 
     def forward(
         self,
@@ -117,23 +113,20 @@ class GNNMoELayer(nn.Module):
         # routing_weights: [B, N_total, Ne]
 
         # 3. Expert outputs: run all experts on input
-        expert_outputs = self.experts.forward_all(x)  # list of [B, N_total, D]
+        # For QKV replacement each expert returns [B, N_total, 3D].
+        expert_outputs = self.experts.forward_all(x)
 
         # 4. Weighted combination: Σ_i g_i * Expert_i(x)
-        # Stack expert outputs: [B, N_total, Ne, D]
+        # Stack expert outputs: [B, N_total, Ne, out_features]
         stacked = torch.stack(expert_outputs, dim=2)
 
         # Expand routing weights for broadcasting: [B, N_total, Ne, 1]
         weights = routing_weights.unsqueeze(-1)
 
-        # Weighted sum: [B, N_total, D]
+        # Weighted sum: [B, N_total, out_features]
         delta = (weights * stacked).sum(dim=2)
 
-        # 5. Project if needed (e.g., D → 3*D for QKV)
-        if self.needs_projection:
-            delta = self.expert_proj(delta)
-
-        # 6. Combine: frozen + adapter
+        # 5. Combine: frozen + adapter
         output = frozen_out + delta
 
         return output, routing_logits
