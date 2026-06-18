@@ -212,8 +212,10 @@ class DGDataset:
         self.class_to_idx = self._discover_classes()
         self.num_classes = len(self.class_to_idx)
 
-        # Build domain datasets
-        self.domain_datasets = {}
+        # Build separate train/eval views so validation source splits use
+        # deterministic eval transforms instead of stochastic augmentation.
+        self.domain_train_datasets = {}
+        self.domain_eval_datasets = {}
         for i, domain_dir in enumerate(self.domain_dirs):
             if not os.path.isdir(domain_dir):
                 raise FileNotFoundError(
@@ -221,10 +223,11 @@ class DGDataset:
                     f"Please download the {dataset_name} dataset first.\n"
                     f"Run: python scripts/download_data.py --data_dir {data_dir} --dataset {dataset_name}"
                 )
-            is_test = (i == test_domain)
-            transform = self.test_transform if is_test else self.train_transform
-            self.domain_datasets[i] = DomainDataset(
-                domain_dir, transform=transform, class_to_idx=self.class_to_idx
+            self.domain_train_datasets[i] = DomainDataset(
+                domain_dir, transform=self.train_transform, class_to_idx=self.class_to_idx
+            )
+            self.domain_eval_datasets[i] = DomainDataset(
+                domain_dir, transform=self.test_transform, class_to_idx=self.class_to_idx
             )
 
         # Create splits
@@ -272,20 +275,24 @@ class DGDataset:
         Test = entire test domain
         Train/Val = remaining domains split by val_fraction
         """
-        # Test set: entire test domain
-        test_ds = self.domain_datasets[self.test_domain]
+        # Test set: entire held-out target domain with deterministic transform.
+        test_ds = self.domain_eval_datasets[self.test_domain]
 
         # Source domains: everything else
-        source_datasets = []
+        source_train_datasets = []
+        source_val_datasets = []
         for i in range(len(self.domain_names)):
             if i != self.test_domain:
-                source_datasets.append(self.domain_datasets[i])
+                source_train_datasets.append(self.domain_train_datasets[i])
+                source_val_datasets.append(self.domain_eval_datasets[i])
 
-        # Combine source domains
-        combined_source = ConcatDataset(source_datasets)
+        # Combine source domains. The paired datasets have identical ordering
+        # because they share class_to_idx and deterministic sorted file walks.
+        combined_train_source = ConcatDataset(source_train_datasets)
+        combined_val_source = ConcatDataset(source_val_datasets)
 
         # Split into train/val
-        total = len(combined_source)
+        total = len(combined_train_source)
         val_size = int(total * self.val_fraction)
         train_size = total - val_size
 
@@ -296,8 +303,8 @@ class DGDataset:
         train_indices = indices[:train_size]
         val_indices = indices[train_size:]
 
-        train_ds = Subset(combined_source, train_indices)
-        val_ds = Subset(combined_source, val_indices)
+        train_ds = Subset(combined_train_source, train_indices)
+        val_ds = Subset(combined_val_source, val_indices)
 
         return train_ds, val_ds, test_ds
 

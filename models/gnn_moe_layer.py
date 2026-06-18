@@ -1,7 +1,7 @@
 """
 GNN-MoE Layer: replaces a single linear projection (e.g., QKV) in a ViT block.
 
-Output = X @ W0 + Σ_i G(X)_i ⊙ Expert_i(X)
+Output = X @ W0 + Σ_i G(X)_i ⊙ Expert_i(X) + b_adapter
 
 Where:
   - W0: frozen pretrained weights (original QKV projection)
@@ -12,8 +12,30 @@ Where:
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from .gnn_router import GNNRouter
 from .kronecker_expert import ExpertSet
+
+
+class FrozenLinear(nn.Module):
+    """
+    Frozen linear projection stored as buffers.
+
+    This keeps the original QKV weights available for the frozen pathway
+    without registering duplicated frozen QKV clones as model parameters.
+    """
+
+    def __init__(self, weight: torch.Tensor, bias: torch.Tensor = None):
+        super().__init__()
+        self.out_features, self.in_features = weight.shape
+        self.register_buffer("weight", weight.detach().clone())
+        if bias is None:
+            self.bias = None
+        else:
+            self.register_buffer("bias", bias.detach().clone())
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return F.linear(x, self.weight, self.bias)
 
 
 class GNNMoELayer(nn.Module):
@@ -21,7 +43,7 @@ class GNNMoELayer(nn.Module):
     A single GNN-MoE layer that wraps a frozen linear projection.
 
     Replaces: y = x @ W0
-    With:     y = x @ W0 + Σ_i g_i * Expert_i(x)
+    With:     y = x @ W0 + Σ_i g_i * Expert_i(x) + b_adapter
 
     Args:
         frozen_linear: the original nn.Linear from ViT (frozen, not modified)
@@ -45,8 +67,8 @@ class GNNMoELayer(nn.Module):
         expert_ranks: list = None,
         phm_dim: int = 128,
         gnn_type: str = "GCN",
-        gnn_hidden_dim: int = 256,
-        gnn_num_layers: int = 2,
+        gnn_hidden_dim: int = 128,
+        gnn_num_layers: int = 1,
         gnn_dropout: float = 0.1,
         noise_std: float = 1.0,
         temperature: float = 1.0,
@@ -87,6 +109,9 @@ class GNNMoELayer(nn.Module):
             phm_dim=phm_dim,
         )
 
+        # Eq. 2 trainable adapter bias, initialized to preserve frozen CLIP.
+        self.adapter_bias = nn.Parameter(torch.zeros(self.out_features))
+
     def forward(
         self,
         x: torch.Tensor,
@@ -126,7 +151,7 @@ class GNNMoELayer(nn.Module):
         # Weighted sum: [B, N_total, out_features]
         delta = (weights * stacked).sum(dim=2)
 
-        # 5. Combine: frozen + adapter
-        output = frozen_out + delta
+        # 5. Combine: frozen + adapter + trainable adapter bias (Eq. 2)
+        output = frozen_out + delta + self.adapter_bias
 
         return output, routing_logits

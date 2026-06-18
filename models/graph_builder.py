@@ -8,18 +8,29 @@ Three strategies from the paper:
   1. Spatial Adjacency: 8-connectivity on the 2D grid
   2. Radius: connect patches within Euclidean distance r_th
   3. Fully Connected: all-to-all (expensive)
+
+Self-loops are added explicitly for every graph type.
 """
 
 import torch
-import itertools
 from typing import Literal
+
+
+def _with_self_loops(edge_index: torch.Tensor, num_nodes: int) -> torch.Tensor:
+    """Append i -> i edges for all nodes."""
+    loops = torch.arange(num_nodes, dtype=torch.long)
+    self_loops = torch.stack([loops, loops], dim=0)
+    if edge_index.numel() == 0:
+        return self_loops.contiguous()
+    return torch.cat([edge_index, self_loops], dim=1).contiguous()
 
 
 def build_spatial_edges(grid_size: int = 14) -> torch.Tensor:
     """
     Build 8-connectivity spatial adjacency graph on a grid_size x grid_size grid.
 
-    Each patch connects to its 8 immediate neighbors (including diagonals).
+    Each patch connects to its 8 immediate neighbors (including diagonals)
+    plus an explicit self-loop.
 
     Returns:
         edge_index: [2, num_edges] LongTensor
@@ -38,12 +49,13 @@ def build_spatial_edges(grid_size: int = 14) -> torch.Tensor:
                     edges.append([node, neighbor])
 
     edge_index = torch.tensor(edges, dtype=torch.long).t().contiguous()
-    return edge_index
+    return _with_self_loops(edge_index, grid_size * grid_size)
 
 
-def build_radius_edges(grid_size: int = 14, radius: float = 2.0) -> torch.Tensor:
+def build_radius_edges(grid_size: int = 14, radius: float = 2.9) -> torch.Tensor:
     """
     Build radius graph: connect patches within Euclidean distance <= radius.
+    Explicit self-loops are added after radius edges.
 
     Patch coordinates are their (row, col) positions on the grid.
 
@@ -72,14 +84,15 @@ def build_radius_edges(grid_size: int = 14, radius: float = 2.0) -> torch.Tensor
                 edges.append([i, j])
 
     edge_index = torch.tensor(edges, dtype=torch.long).t().contiguous()
-    return edge_index
+    return _with_self_loops(edge_index, n)
 
 
 def build_full_edges(grid_size: int = 14) -> torch.Tensor:
     """
     Build fully connected graph (all patches connected to all others).
 
-    Warning: O(N^2) edges. For grid_size=14, this is 196*195 = 38220 edges.
+    Warning: O(N^2) edges. For grid_size=14, this is 196*196 = 38416 edges
+    after self-loops are added.
 
     Returns:
         edge_index: [2, num_edges] LongTensor
@@ -89,9 +102,8 @@ def build_full_edges(grid_size: int = 14) -> torch.Tensor:
     dst = []
     for i in range(n):
         for j in range(n):
-            if i != j:
-                src.append(i)
-                dst.append(j)
+            src.append(i)
+            dst.append(j)
 
     edge_index = torch.stack([
         torch.tensor(src, dtype=torch.long),
@@ -124,9 +136,9 @@ class GraphBuilder:
 
     def __init__(
         self,
-        graph_type: Literal["spatial", "radius", "full"] = "radius",
+        graph_type: Literal["spatial", "radius", "full"] = "full",
         grid_size: int = 14,
-        radius: float = 2.0,
+        radius: float = 2.9,
     ):
         self.graph_type = graph_type
         self.grid_size = grid_size

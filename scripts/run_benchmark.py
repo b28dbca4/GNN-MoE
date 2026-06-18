@@ -26,7 +26,7 @@ def parse_args():
                         choices=list(DATASET_INFO.keys()))
     parser.add_argument("--gnn_type", type=str, default="GCN",
                         choices=["GCN", "GAT", "SAGE"])
-    parser.add_argument("--graph_type", type=str, default="radius")
+    parser.add_argument("--graph_type", type=str, default="full")
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     parser.add_argument("--data_dir", type=str, default="./data")
     parser.add_argument("--output_dir", type=str, default="./outputs")

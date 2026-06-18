@@ -103,6 +103,12 @@ def is_main_process() -> bool:
 def barrier():
     """Synchronize all processes (no-op when not distributed)."""
     if is_dist_avail_and_initialized():
+        if torch.cuda.is_available():
+            try:
+                dist.barrier(device_ids=[torch.cuda.current_device()])
+                return
+            except TypeError:
+                pass
         dist.barrier()
 
 

@@ -83,12 +83,12 @@ def ablation_gnn_type(args):
     for gnn in gnn_types:
         accs = []
         for seed in args.seeds:
-            exp_name = f"{args.dataset}_domain{args.test_domain}_{gnn}_radius_seed{seed}"
+            exp_name = f"{args.dataset}_domain{args.test_domain}_{gnn}_full_seed{seed}"
             run_experiment({
                 "dataset": args.dataset,
                 "test_domain": args.test_domain,
                 "gnn_type": gnn,
-                "graph_type": "radius",
+                "graph_type": "full",
                 "seed": seed,
                 "data_dir": args.data_dir,
                 "output_dir": args.output_dir,
@@ -165,17 +165,17 @@ def ablation_radius(args):
     print("ABLATION: Radius Threshold")
     print("=" * 60)
 
-    radii = [1.0, 1.5, 2.0, 2.5, 3.0, 4.0]
+    radii = [1.5, 2.8, 2.9, 3.2, 4.5]
     results = {}
 
     for r in radii:
         accs = []
         for seed in args.seeds:
-            exp_name = f"{args.dataset}_domain{args.test_domain}_GCN_radius_seed{seed}"
+            exp_name = f"{args.dataset}_domain{args.test_domain}_SAGE_radius_seed{seed}"
             run_experiment({
                 "dataset": args.dataset,
                 "test_domain": args.test_domain,
-                "gnn_type": "GCN",
+                "gnn_type": "SAGE",
                 "graph_type": "radius",
                 "radius": r,
                 "seed": seed,

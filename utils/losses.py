@@ -5,8 +5,7 @@ Total loss = L_task + λ_aux * L_aux
 
 Where:
   - L_task: standard cross-entropy classification loss
-  - L_aux: auxiliary load-balancing loss that encourages
-    uniform expert utilization (similar to Switch Transformer)
+  - L_aux: soft load-balancing loss over routing probabilities
 """
 
 import torch
@@ -22,48 +21,49 @@ class LoadBalancingLoss(nn.Module):
     Encourages each expert to receive roughly equal routing weight,
     preventing expert collapse (where one expert dominates).
 
-    L_aux = Ne * Σ_i (f_i * P_i)
+    Uses the soft routing load from the paper instead of Switch-style hard
+    argmax assignments:
 
-    Where:
-      f_i = fraction of tokens assigned to expert i
-      P_i = mean routing probability for expert i
+        L_aux = Ne * Σ_i mean_tokens(p_i)^2
 
-    This is the standard formulation from Switch Transformer (Fedus et al., 2021).
+    Uniform routing gives 1.0; collapsed routing approaches Ne.
     """
 
-    def __init__(self, num_experts: int = 4):
+    def __init__(self, num_experts: int = 4, exclude_cls: bool = True):
         super().__init__()
         self.num_experts = num_experts
+        self.exclude_cls = exclude_cls
 
-    def forward(self, routing_logits: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        routing: torch.Tensor,
+        *,
+        input_is_probs: bool = False,
+    ) -> torch.Tensor:
         """
-        Compute load balancing loss from routing logits.
+        Compute load balancing loss from routing logits or probabilities.
 
         Args:
-            routing_logits: [B, N, Ne] raw routing scores (before softmax)
+            routing: [B, N, Ne] raw routing scores or probabilities
+            input_is_probs: set True when `routing` is already softmaxed
 
         Returns:
             loss: scalar auxiliary loss
         """
-        # Routing probabilities
-        routing_probs = F.softmax(routing_logits, dim=-1)  # [B, N, Ne]
+        if routing.shape[-1] != self.num_experts:
+            raise ValueError(
+                f"Expected last dim {self.num_experts}, got {routing.shape[-1]}"
+            )
 
-        # f_i: fraction of tokens where expert i has highest probability
-        # (hard assignment for counting)
-        expert_assignments = routing_probs.argmax(dim=-1)  # [B, N]
-        # One-hot: [B, N, Ne]
-        expert_mask = F.one_hot(expert_assignments, self.num_experts).float()
+        routing_probs = routing if input_is_probs else F.softmax(routing, dim=-1)
 
-        # Mean fraction across batch and tokens
-        f = expert_mask.mean(dim=[0, 1])  # [Ne]
+        # Paper balances patch routing. The class token routing is derived from
+        # patch means, so counting it again would bias the load statistics.
+        if self.exclude_cls and routing_probs.shape[1] > 1:
+            routing_probs = routing_probs[:, 1:, :]
 
-        # P_i: mean routing probability per expert
-        P = routing_probs.mean(dim=[0, 1])  # [Ne]
-
-        # Load balancing loss
-        loss = self.num_experts * (f * P).sum()
-
-        return loss
+        mean_prob = routing_probs.mean(dim=(0, 1))
+        return self.num_experts * mean_prob.pow(2).sum()
 
 
 class GNNMoELoss(nn.Module):

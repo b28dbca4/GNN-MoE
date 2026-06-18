@@ -19,7 +19,7 @@ import torch.nn as nn
 import torch.utils.checkpoint as checkpoint
 from .backbone import CLIPViTBackbone
 from .graph_builder import GraphBuilder
-from .gnn_moe_layer import GNNMoELayer
+from .gnn_moe_layer import FrozenLinear, GNNMoELayer
 
 
 class GNNMoEModel(nn.Module):
@@ -89,15 +89,11 @@ class GNNMoEModel(nn.Module):
             # or block.attn.qkv depending on implementation
             attn = block.attn
 
-            # Create a frozen linear that replicates the original QKV projection
-            # CLIP uses in_proj (combined QKV): D → 3D
+            # Create a frozen linear that replicates the original QKV projection.
+            # CLIP uses in_proj (combined QKV): D -> 3D. Store it as buffers so
+            # duplicated QKV clones are not counted as model parameters.
             if hasattr(attn, 'in_proj_weight'):
-                frozen_qkv = nn.Linear(mc.embed_dim, 3 * mc.embed_dim, bias=True)
-                frozen_qkv.weight = nn.Parameter(attn.in_proj_weight.clone(), requires_grad=False)
-                if attn.in_proj_bias is not None:
-                    frozen_qkv.bias = nn.Parameter(attn.in_proj_bias.clone(), requires_grad=False)
-                else:
-                    frozen_qkv.bias = None
+                frozen_qkv = FrozenLinear(attn.in_proj_weight, attn.in_proj_bias)
             else:
                 # Fallback: try qkv attribute
                 frozen_qkv = attn.qkv

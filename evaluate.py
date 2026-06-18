@@ -114,8 +114,8 @@ def main():
     config = Config(
         model=ModelConfig(
             gnn_type=saved_args.get("gnn_type", "GCN"),
-            graph_type=saved_args.get("graph_type", "radius"),
-            radius_threshold=saved_args.get("radius", 2.0),
+            graph_type=saved_args.get("graph_type", "full"),
+            radius_threshold=saved_args.get("radius", 2.9),
             num_experts=saved_args.get("num_experts", 4),
             phm_dim=saved_args.get("phm_dim", 128),
         ),

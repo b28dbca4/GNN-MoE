@@ -22,7 +22,7 @@ import torch.multiprocessing as mp
 import torch.backends.cudnn as cudnn
 from torch.optim import AdamW
 from torch.nn.parallel import DistributedDataParallel as DDP
-from torch.cuda.amp import autocast, GradScaler
+from torch.amp import autocast, GradScaler
 from tqdm import tqdm
 
 # Project imports
@@ -32,7 +32,11 @@ from models.gnn_moe_model import GNNMoEModel
 from data.datasets import DGDataset
 from utils.losses import GNNMoELoss
 from utils.metrics import AccuracyMeter, AverageMeter, ExpertUtilizationTracker
-from utils.param_report import report_parameters
+from utils.param_report import (
+    format_trainable_parameters,
+    report_parameters,
+    validate_paper_faithful_parameters,
+)
 from utils.distributed import (
     setup_distributed, cleanup_distributed, is_main_process, get_rank,
     barrier, all_reduce_sum, log_gpu_memory, is_torchrun_env,
@@ -52,9 +56,9 @@ def parse_args():
     # Model
     parser.add_argument("--gnn_type", type=str, default="GCN",
                         choices=["GCN", "GAT", "SAGE"])
-    parser.add_argument("--graph_type", type=str, default="radius",
+    parser.add_argument("--graph_type", type=str, default="full",
                         choices=["spatial", "radius", "full"])
-    parser.add_argument("--radius", type=float, default=2.0)
+    parser.add_argument("--radius", type=float, default=2.9)
     parser.add_argument("--num_experts", type=int, default=4)
     parser.add_argument("--phm_dim", type=int, default=128)
 
@@ -154,6 +158,15 @@ def maybe_tqdm(iterable, **kwargs):
     return iterable
 
 
+def expected_trainable_range(num_classes: int) -> tuple:
+    """
+    Allow for dataset-specific classifier size while keeping the MoE/router
+    parameter budget near the paper-faithful 2.0M-2.2M range.
+    """
+    upper = 2_200_000 + max(0, num_classes - 65) * 800
+    return (2_000_000, upper)
+
+
 def build_model_serialized(config, device, world_size):
     """
     Construct the model one rank at a time so concurrent processes do not race
@@ -188,7 +201,7 @@ def train_one_epoch(
         labels = labels.to(device, non_blocking=True)
 
         # Forward (mixed precision)
-        with autocast(enabled=use_amp):
+        with autocast(device_type=device.type, enabled=use_amp):
             outputs = model(images)
             logits = outputs["logits"]
             all_routing_logits = outputs["all_routing_logits"]
@@ -248,7 +261,7 @@ def evaluate(model, data_loader, criterion, device, use_amp) -> dict:
         images = images.to(device, non_blocking=True)
         labels = labels.to(device, non_blocking=True)
 
-        with autocast(enabled=use_amp):
+        with autocast(device_type=device.type, enabled=use_amp):
             outputs = model(images)
             logits = outputs["logits"]
             loss_dict = criterion(logits, labels, outputs["all_routing_logits"])
@@ -336,8 +349,14 @@ def train_worker(local_rank: int, world_size: int, args):
         raw_model = build_model_serialized(config, device, world_size)
         if config.train.grad_checkpoint:
             raw_model.gradient_checkpointing_enable()
+        validate_paper_faithful_parameters(
+            raw_model,
+            embed_dim=config.model.embed_dim,
+            expected_trainable_range=expected_trainable_range(config.num_classes),
+        )
         if is_main_process():
             print(report_parameters(raw_model), flush=True)
+            print(format_trainable_parameters(raw_model), flush=True)
 
         if distributed:
             model = DDP(
@@ -357,7 +376,7 @@ def train_worker(local_rank: int, world_size: int, args):
             betas=config.train.betas,
             fused=fused,
         )
-        scaler = GradScaler(enabled=use_amp)
+        scaler = GradScaler("cuda", enabled=use_amp)
         criterion = GNNMoELoss(
             num_experts=config.model.num_experts,
             lambda_aux=config.train.lambda_aux,

@@ -36,13 +36,13 @@ class ModelConfig:
 
     # GNN Router
     gnn_type: str = "GCN"                      # GCN | GAT | SAGE
-    gnn_hidden_dim: int = 256                  # GNN hidden dimension
-    gnn_num_layers: int = 2                    # number of GNN layers
+    gnn_hidden_dim: int = 128                  # OfficeHome ablation setup
+    gnn_num_layers: int = 1                    # OfficeHome ablation setup
     gnn_dropout: float = 0.1                   # dropout in GNN
 
     # Graph construction
-    graph_type: str = "radius"                 # spatial | radius | full
-    radius_threshold: float = 2.0              # r_th for radius graph
+    graph_type: str = "full"                   # spatial | radius | full
+    radius_threshold: float = 2.9              # r_th for radius ablations
 
     # Noisy gating
     noise_std: float = 1.0                     # ε_noise std for exploration
@@ -67,7 +67,7 @@ class TrainConfig:
     prefetch_factor: int = 2
 
     # Mixed precision / memory (T4 = Turing -> FP16)
-    amp: bool = True                            # torch.cuda.amp autocast + GradScaler
+    amp: bool = True                            # torch.amp autocast + GradScaler
     grad_checkpoint: bool = False              # gradient checkpointing on the ViT path
     grad_clip: float = 1.0
 

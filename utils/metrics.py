@@ -58,7 +58,7 @@ class AverageMeter:
 
 class ExpertUtilizationTracker:
     """
-    Tracks how evenly experts are utilized across patches.
+    Tracks soft expert load across patches.
 
     Useful for monitoring load balancing during training.
     """
@@ -77,10 +77,12 @@ class ExpertUtilizationTracker:
             routing_logits: [B, N, Ne] routing scores
         """
         with torch.no_grad():
-            assignments = routing_logits.argmax(dim=-1).cpu().numpy().flatten()
-            for e in range(self.num_experts):
-                self.expert_counts[e] += (assignments == e).sum()
-            self.total_assignments += len(assignments)
+            routing_probs = torch.softmax(routing_logits, dim=-1)
+            if routing_probs.shape[1] > 1:
+                routing_probs = routing_probs[:, 1:, :]
+            loads = routing_probs.sum(dim=(0, 1)).cpu().numpy()
+            self.expert_counts += loads
+            self.total_assignments += routing_probs.shape[0] * routing_probs.shape[1]
 
     @property
     def utilization(self) -> np.ndarray:

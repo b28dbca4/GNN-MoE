@@ -5,7 +5,7 @@ The router operates on inter-patch graphs to produce routing weights
 G(X) ∈ R^(B×N×Ne) that assign each patch to experts.
 
 Key design from paper:
-  - CLS token is routed separately (linear projection → softmax)
+  - CLS token routing is derived from average patch routing weights
   - Patch tokens are routed via GNN on the patch graph
   - Noisy gating: Scores + ε_noise, then softmax with temperature τ
   - Final routing: G(X) = CONCAT(W_cls, W_patches)
@@ -32,10 +32,10 @@ class GNNRouterBackbone(nn.Module):
     def __init__(
         self,
         in_dim: int = 768,
-        hidden_dim: int = 256,
+        hidden_dim: int = 128,
         num_experts: int = 4,
         gnn_type: str = "GCN",
-        num_layers: int = 2,
+        num_layers: int = 1,
         dropout: float = 0.1,
     ):
         super().__init__()
@@ -68,8 +68,9 @@ class GNNRouterBackbone(nn.Module):
             else:
                 raise ValueError(f"Unknown gnn_type: {gnn_type}")
 
-            # Layer normalization (as mentioned in paper)
-            self.norms.append(nn.LayerNorm(out_channels))
+            # Paper applies LayerNorm between GNN layers if L > 1.
+            if i < num_layers - 1:
+                self.norms.append(nn.LayerNorm(out_channels))
 
         # Final projection to Ne routing scores
         self.score_proj = nn.Linear(hidden_dim, num_experts)
@@ -85,9 +86,10 @@ class GNNRouterBackbone(nn.Module):
         """
         for i in range(self.num_layers):
             x = self.convs[i](x, edge_index)
-            x = self.norms[i](x)
-            x = F.relu(x)
-            x = F.dropout(x, p=self.dropout, training=self.training)
+            if i < self.num_layers - 1:
+                x = self.norms[i](x)
+                x = F.relu(x)
+                x = F.dropout(x, p=self.dropout, training=self.training)
 
         scores = self.score_proj(x)
         return scores
@@ -95,21 +97,21 @@ class GNNRouterBackbone(nn.Module):
 
 class GNNRouter(nn.Module):
     """
-    Full GNN router with separate CLS routing and noisy gating.
+    Full GNN router with paper-faithful CLS routing and noisy gating.
 
     From the paper:
-      - CLS token: W_cls = Softmax(Linear(x_cls) / τ)
       - Patch tokens: W_patches = Softmax((GNN_scores + ε_noise) / τ)
+      - CLS token: W_cls = mean(W_patches)
       - G(X) = CONCAT(W_cls, W_patches)
     """
 
     def __init__(
         self,
         embed_dim: int = 768,
-        hidden_dim: int = 256,
+        hidden_dim: int = 128,
         num_experts: int = 4,
         gnn_type: str = "GCN",
-        num_layers: int = 2,
+        num_layers: int = 1,
         dropout: float = 0.1,
         noise_std: float = 1.0,
         temperature: float = 1.0,
@@ -123,9 +125,6 @@ class GNNRouter(nn.Module):
         # The patch graph is identical for every sample, so we only need to
         # replicate-and-offset it once per (batch_size, device).
         self._edge_cache = {}
-
-        # CLS token router (simple linear)
-        self.cls_router = nn.Linear(embed_dim, num_experts)
 
         # Patch token router (GNN-based)
         self.gnn_router = GNNRouterBackbone(
@@ -181,18 +180,11 @@ class GNNRouter(nn.Module):
         B = x.shape[0]
 
         if has_cls_token:
-            x_cls = x[:, 0:1, :]       # [B, 1, D]
             x_patches = x[:, 1:, :]     # [B, N, D]
         else:
-            x_cls = None
             x_patches = x              # [B, N, D]
 
         N = x_patches.shape[1]
-
-        # --- Route CLS token ---
-        if x_cls is not None:
-            cls_logits = self.cls_router(x_cls)  # [B, 1, Ne]
-            cls_weights = F.softmax(cls_logits / self.temperature, dim=-1)
 
         # --- Route patch tokens via GNN ---
         # Flatten batch for PyG: [B*N, D]
@@ -218,7 +210,10 @@ class GNNRouter(nn.Module):
         patch_weights = F.softmax(patch_logits_noisy / self.temperature, dim=-1)
 
         # --- Concatenate CLS + patches ---
-        if x_cls is not None:
+        if has_cls_token:
+            # Paper Eq. 9: class-token weights are derived from patch weights.
+            cls_weights = patch_weights.mean(dim=1, keepdim=True)
+            cls_logits = patch_logits.mean(dim=1, keepdim=True)
             routing_weights = torch.cat([cls_weights, patch_weights], dim=1)
             routing_logits = torch.cat([cls_logits, patch_logits], dim=1)
         else:
