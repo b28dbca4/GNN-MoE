@@ -7,10 +7,11 @@ Provides an exact analytic count of the expected trainable parameters
 that would violate the paper-faithful adapter path.
 
 Reference budget (arXiv:2511.04008, Table 1): 1.8M trainable parameters.
-The paper's exact accounting is not reconstructable from the text; with the
-Eq. 3-faithful expert structure (shared PHM rule matrices + low-rank expert
-factors) the default GCN configuration trains ~1.23M parameters — within the
-published 1.8M budget.
+With per-expert PHM rule matrices (phm_rule_scope="expert", the default) the
+GCN configuration trains 1,821,017 parameters on OfficeHome — matching the
+paper's published 1.8M. The "shared" scope (one P_L/P_R pair per layer)
+trains 1,231,193; the 589,824 difference is exactly 6 layers x 3 extra
+(P_L, P_R) copies x 2·128².
 """
 
 from collections import OrderedDict
@@ -151,7 +152,7 @@ def expected_trainable_parameters(model_config, num_classes: int) -> int:
     mirroring the module definitions:
 
       per GNN-MoE layer:
-        experts (Eq. 3): 2·d_phm² shared PHM rules
+        experts (Eq. 3): 2·d_phm² PHM rules x (Ne if scope=="expert" else 1)
                          + Σ_i r_i·d_phm·(D_in/d_phm + D_out/d_phm)
         router:          GNN conv stack (+ LayerNorm between layers)
                          + MLP_router (hidden->hidden->Ne)
@@ -167,7 +168,8 @@ def expected_trainable_parameters(model_config, num_classes: int) -> int:
     ne = mc.num_experts
 
     # Experts (KroneckerExpertSet)
-    experts = 2 * mc.phm_dim * mc.phm_dim
+    rule_groups = ne if getattr(mc, "phm_rule_scope", "expert") == "expert" else 1
+    experts = 2 * mc.phm_dim * mc.phm_dim * rule_groups
     experts += sum(r * mc.phm_dim * (n_in + n_out) for r in mc.expert_ranks)
 
     # Router GNN stack

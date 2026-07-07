@@ -53,6 +53,7 @@ class GNNMoELayer(nn.Module):
         expert_ranks: rank list for the experts' low-rank factors (r_i)
         phm_dim: PHM dimension d_phm
         expert_dropout: dropout on the assembled update matrices H_i (Eq. 3)
+        phm_rule_scope: "expert" (per-expert P_L/P_R) or "shared" (per layer)
         gnn_type: GCN, GAT, or SAGE
         gnn_hidden_dim: hidden dim for GNN router
         gnn_num_layers: number of GNN layers
@@ -69,6 +70,7 @@ class GNNMoELayer(nn.Module):
         expert_ranks: list = None,
         phm_dim: int = 128,
         expert_dropout: float = 0.1,
+        phm_rule_scope: str = "expert",
         gnn_type: str = "GCN",
         gnn_hidden_dim: int = 128,
         gnn_num_layers: int = 1,
@@ -112,6 +114,7 @@ class GNNMoELayer(nn.Module):
             expert_ranks=expert_ranks,
             phm_dim=phm_dim,
             expert_dropout=expert_dropout,
+            phm_rule_scope=phm_rule_scope,
         )
 
         # Eq. 2 trainable adapter bias, initialized to preserve frozen CLIP.

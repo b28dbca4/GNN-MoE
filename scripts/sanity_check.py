@@ -47,42 +47,47 @@ def test_kronecker_expert():
     print("\n== KroneckerExpertSet (Eq. 3) ==")
     from models.kronecker_expert import KroneckerExpertSet
 
-    torch.manual_seed(0)
-    d_in, d_out, phm, ranks = 8, 16, 4, [1, 2]
-    experts = KroneckerExpertSet(
-        embed_dim=d_in, out_features=d_out, num_experts=2,
-        expert_ranks=ranks, phm_dim=phm, expert_dropout=0.0,
-    )
+    for scope in ["expert", "shared"]:
+        torch.manual_seed(0)
+        d_in, d_out, phm, ranks = 8, 16, 4, [1, 2]
+        experts = KroneckerExpertSet(
+            embed_dim=d_in, out_features=d_out, num_experts=2,
+            expert_ranks=ranks, phm_dim=phm, expert_dropout=0.0,
+            phm_rule_scope=scope,
+        )
 
-    # Zero at init: R_i = 0 -> H_i = 0 -> outputs exactly zero
-    x = torch.randn(2, 5, d_in)
-    out0 = experts(x)
-    check("zero output at initialization", bool((out0 == 0).all()),
-          f"max |out| = {out0.abs().max().item():.2e}")
+        # Zero at init: R_i = 0 -> H_i = 0 -> outputs exactly zero
+        x = torch.randn(2, 5, d_in)
+        out0 = experts(x)
+        check(f"[{scope}] zero output at initialization",
+              bool((out0 == 0).all()),
+              f"max |out| = {out0.abs().max().item():.2e}")
 
-    # Randomize R and compare against a naive Eq. 3 reference
-    for R in experts.expert_R:
-        nn.init.normal_(R, std=0.5)
-    experts.eval()
+        # Randomize R and compare against a naive Eq. 3 reference
+        for R in experts.expert_R:
+            nn.init.normal_(R, std=0.5)
+        experts.eval()
 
-    H = experts.build_update_matrices()  # [Ne, d_in, d_out]
-    max_err = 0.0
-    for i in range(2):
-        H_ref = torch.zeros(d_in, d_out)
-        for k in range(phm):
-            shared_k = torch.outer(experts.phm_rule_left[k],
-                                   experts.phm_rule_right[k])          # [phm, phm]
-            factor_k = experts.expert_L[i][k] @ experts.expert_R[i][k]  # [n_in, n_out]
-            H_ref += torch.kron(shared_k, factor_k)
-        max_err = max(max_err, (H[i] - H_ref).abs().max().item())
-    check("H_i == Σ_k (H_shared)_k ⊗ (L_i R_i)_k", max_err < 1e-5,
-          f"max err = {max_err:.2e}")
+        H = experts.build_update_matrices()  # [Ne, d_in, d_out]
+        max_err = 0.0
+        for i in range(2):
+            g = i if scope == "expert" else 0
+            H_ref = torch.zeros(d_in, d_out)
+            for k in range(phm):
+                rule_k = torch.outer(experts.phm_rule_left[g, k],
+                                     experts.phm_rule_right[g, k])          # [phm, phm]
+                factor_k = experts.expert_L[i][k] @ experts.expert_R[i][k]  # [n_in, n_out]
+                H_ref += torch.kron(rule_k, factor_k)
+            max_err = max(max_err, (H[i] - H_ref).abs().max().item())
+        check(f"[{scope}] H_i == Σ_k (H_shared)_k ⊗ (L_i R_i)_k",
+              max_err < 1e-5, f"max err = {max_err:.2e}")
 
-    # Forward == x @ H_i
-    out = experts(x)
-    ref = torch.stack([x @ H[i] for i in range(2)], dim=2)
-    err = (out - ref).abs().max().item()
-    check("forward == X · H_i (Eq. 4)", err < 1e-5, f"max err = {err:.2e}")
+        # Forward == x @ H_i
+        out = experts(x)
+        ref = torch.stack([x @ H[i] for i in range(2)], dim=2)
+        err = (out - ref).abs().max().item()
+        check(f"[{scope}] forward == X · H_i (Eq. 4)", err < 1e-5,
+              f"max err = {err:.2e}")
 
     # Dropout of Eq. 3 active in train mode
     experts.train()
@@ -225,39 +230,47 @@ def test_param_count():
     from configs.default import ModelConfig
 
     for gnn_type in ["GCN", "SAGE", "GAT"]:
-        mc = ModelConfig(gnn_type=gnn_type)
-        frozen = nn.Linear(mc.embed_dim, 3 * mc.embed_dim)
-        layer = GNNMoELayer(
-            frozen_linear=frozen,
-            embed_dim=mc.embed_dim,
-            num_experts=mc.num_experts,
-            expert_ranks=mc.expert_ranks,
-            phm_dim=mc.phm_dim,
-            expert_dropout=mc.expert_dropout,
-            gnn_type=mc.gnn_type,
-            gnn_hidden_dim=mc.gnn_hidden_dim,
-            gnn_num_layers=mc.gnn_num_layers,
-            gnn_dropout=mc.gnn_dropout,
-            gate_noise=mc.gate_noise,
-            temperature=mc.temperature,
-        )
-        actual = sum(p.numel() for p in layer.parameters() if p.requires_grad)
+        for scope in ["expert", "shared"]:
+            mc = ModelConfig(gnn_type=gnn_type, phm_rule_scope=scope)
+            frozen = nn.Linear(mc.embed_dim, 3 * mc.embed_dim)
+            layer = GNNMoELayer(
+                frozen_linear=frozen,
+                embed_dim=mc.embed_dim,
+                num_experts=mc.num_experts,
+                expert_ranks=mc.expert_ranks,
+                phm_dim=mc.phm_dim,
+                expert_dropout=mc.expert_dropout,
+                phm_rule_scope=mc.phm_rule_scope,
+                gnn_type=mc.gnn_type,
+                gnn_hidden_dim=mc.gnn_hidden_dim,
+                gnn_num_layers=mc.gnn_num_layers,
+                gnn_dropout=mc.gnn_dropout,
+                gate_noise=mc.gate_noise,
+                temperature=mc.temperature,
+            )
+            actual = sum(p.numel() for p in layer.parameters() if p.requires_grad)
 
-        # expected_trainable_parameters covers L layers + classifier; extract
-        # the per-layer share.
-        num_classes = 65
-        full = expected_trainable_parameters(mc, num_classes)
-        clf = 2 * mc.embed_dim + mc.embed_dim * num_classes + num_classes
-        per_layer = (full - clf) // len(mc.moe_block_indices)
-        check(f"{gnn_type}: per-layer analytic == actual",
-              per_layer == actual,
-              f"analytic={per_layer:,} actual={actual:,}")
+            # expected_trainable_parameters covers L layers + classifier;
+            # extract the per-layer share.
+            num_classes = 65
+            full = expected_trainable_parameters(mc, num_classes)
+            clf = 2 * mc.embed_dim + mc.embed_dim * num_classes + num_classes
+            per_layer = (full - clf) // len(mc.moe_block_indices)
+            check(f"{gnn_type}/{scope}: per-layer analytic == actual",
+                  per_layer == actual,
+                  f"analytic={per_layer:,} actual={actual:,}")
 
-    mc = ModelConfig()
-    total = expected_trainable_parameters(mc, 65)
-    print(f"  expected trainable (GCN default, OfficeHome): {total:,}")
-    check("within the paper's 1.8M budget", total <= 1_800_000,
-          f"{total:,} <= 1,800,000")
+    total_expert = expected_trainable_parameters(ModelConfig(), 65)
+    total_shared = expected_trainable_parameters(
+        ModelConfig(phm_rule_scope="shared"), 65)
+    print(f"  expected trainable (GCN, OfficeHome): "
+          f"scope=expert {total_expert:,} | scope=shared {total_shared:,}")
+    check("default scope matches the paper's 1.8M (within 1.5%)",
+          abs(total_expert - 1_800_000) / 1_800_000 < 0.015,
+          f"{total_expert:,} vs 1,800,000")
+    check("rule-scope gap == 6 x (Ne-1) x 2·d_phm²",
+          total_expert - total_shared == 6 * 3 * 2 * 128 * 128,
+          f"gap = {total_expert - total_shared:,}")
 
 
 # ------------------------------------------------------------------

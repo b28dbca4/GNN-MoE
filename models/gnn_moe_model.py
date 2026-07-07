@@ -108,6 +108,7 @@ class GNNMoEModel(nn.Module):
                 expert_ranks=mc.expert_ranks,
                 phm_dim=mc.phm_dim,
                 expert_dropout=mc.expert_dropout,
+                phm_rule_scope=mc.phm_rule_scope,
                 gnn_type=mc.gnn_type,
                 gnn_hidden_dim=mc.gnn_hidden_dim,
                 gnn_num_layers=mc.gnn_num_layers,

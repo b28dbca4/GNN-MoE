@@ -5,16 +5,24 @@ implementing Eq. 3 of the paper (arXiv:2511.04008):
     H_i = Dropout( Σ_{k=1}^{d_phm} (H_shared)_k ⊗ (H_expert_factors,i)_k )
 
 with:
-  - (H_shared)_k ∈ R^{d_phm×d_phm}: the k-th slice of a shared tensor built
-    from PHM "rule" matrices P_L, P_R ∈ R^{d_phm×d_phm×1}:
+  - (H_shared)_k ∈ R^{d_phm×d_phm}: the k-th slice of a tensor built from PHM
+    "rule" matrices P_L, P_R ∈ R^{d_phm×d_phm×1}:
         (H_shared)_k = P_L[k] · P_R[k]^T   (rank-1 per slice)
-    P_L / P_R are shared across all Ne experts of a GNN-MoE layer; experts
-    differ only through their low-rank factors below.
   - (H_expert_factors,i)_k ∈ R^{(D_in/d_phm)×(D_out/d_phm)}: the k-th slice of
     the expert-specific low-rank factors L_i R_i, where r_i is the expert rank:
         L_i ∈ R^{d_phm × (D_in/d_phm) × r_i},  R_i ∈ R^{d_phm × r_i × (D_out/d_phm)}
   - The summation runs over the d_phm PHM slices k (NOT over r_i; r_i is the
     rank of the low-rank decomposition, per the paper).
+
+PHM rule scope (`phm_rule_scope`): the paper's notation H_shared carries no
+expert index, but its reported budget (Table 1: 1.8M trainable) is only
+reproduced when each expert owns its own (P_L, P_R) pair — "shared" then
+refers to the slow/shared component *within* one PHM decomposition, as in
+Compacter/KAdaptation. Both variants are implemented:
+  - "expert" (default): per-expert rule matrices -> ~1.82M trainable total,
+    matching the paper's published 1.8M.
+  - "shared": one (P_L, P_R) pair per layer, shared across experts -> ~1.23M
+    (the leaner literal reading of the notation).
 
 Expert output (Eq. 4):  Expert_i(X) = X · H_i.
 
@@ -32,12 +40,13 @@ class KroneckerExpertSet(nn.Module):
     """
     The full set of Ne Kronecker (PHM) adapter experts of one GNN-MoE layer.
 
-    Implemented as a single module because the PHM rule matrices P_L / P_R
-    ("H_shared" in Eq. 3) are shared across the experts; only the low-rank
-    factors (L_i, R_i) are per-expert.
+    Implemented as a single module so the PHM rule matrices P_L / P_R
+    ("H_shared" in Eq. 3) can either be instantiated per expert
+    (phm_rule_scope="expert", matches the paper's 1.8M budget) or shared
+    across the experts of the layer (phm_rule_scope="shared", leaner).
 
     Parameter count per layer:
-        shared rules:   2 · d_phm²
+        rule matrices:  2 · d_phm² · (Ne if scope=="expert" else 1)
         expert factors: Σ_i r_i · d_phm · (D_in/d_phm + D_out/d_phm)
 
     Args:
@@ -48,6 +57,8 @@ class KroneckerExpertSet(nn.Module):
         expert_ranks: low-rank factor rank r_i per expert (default [1, 2, 4, 8])
         phm_dim: PHM dimension d_phm (default 128)
         expert_dropout: dropout rate applied to H_i (the Dropout in Eq. 3)
+        phm_rule_scope: "expert" (per-expert P_L/P_R, paper budget) or
+            "shared" (one pair for all experts of the layer)
     """
 
     def __init__(
@@ -58,6 +69,7 @@ class KroneckerExpertSet(nn.Module):
         expert_ranks: list = None,
         phm_dim: int = 128,
         expert_dropout: float = 0.1,
+        phm_rule_scope: str = "expert",
     ):
         super().__init__()
         if expert_ranks is None:
@@ -70,20 +82,27 @@ class KroneckerExpertSet(nn.Module):
             f"embed_dim ({embed_dim}) must be divisible by phm_dim ({phm_dim})"
         assert out_features % phm_dim == 0, \
             f"out_features ({out_features}) must be divisible by phm_dim ({phm_dim})"
+        if phm_rule_scope not in ("expert", "shared"):
+            raise ValueError(f"Unknown phm_rule_scope: {phm_rule_scope}")
 
         self.in_features = embed_dim
         self.out_features = out_features
         self.num_experts = num_experts
         self.expert_ranks = list(expert_ranks)
         self.phm_dim = phm_dim
+        self.phm_rule_scope = phm_rule_scope
         self.n_in = embed_dim // phm_dim      # D_in / d_phm  (768/128 = 6)
         self.n_out = out_features // phm_dim  # D_out / d_phm (2304/128 = 18)
 
-        # Shared PHM rule matrices (paper: P_L, P_R ∈ R^{d_phm×d_phm×1};
-        # the trailing singleton dim is squeezed). Row k holds the rank-1
-        # factors of the k-th shared slice (H_shared)_k = outer(P_L[k], P_R[k]).
-        self.phm_rule_left = nn.Parameter(torch.empty(phm_dim, phm_dim))
-        self.phm_rule_right = nn.Parameter(torch.empty(phm_dim, phm_dim))
+        # PHM rule matrices (paper: P_L, P_R ∈ R^{d_phm×d_phm×1}; the trailing
+        # singleton dim is squeezed). Row k of group g holds the rank-1 factors
+        # of the k-th slice: (H_shared)_k = outer(P_L[g,k], P_R[g,k]).
+        # One group per expert ("expert" scope) or a single group ("shared").
+        rule_groups = num_experts if phm_rule_scope == "expert" else 1
+        self.phm_rule_left = nn.Parameter(
+            torch.empty(rule_groups, phm_dim, phm_dim))
+        self.phm_rule_right = nn.Parameter(
+            torch.empty(rule_groups, phm_dim, phm_dim))
 
         # Per-expert low-rank factors: (H_expert_factors,i)_k = L_i[k] @ R_i[k]
         self.expert_L = nn.ParameterList([
@@ -122,13 +141,17 @@ class KroneckerExpertSet(nn.Module):
             dim=0,
         )
 
-        # Shared slices S[k, a, b] = P_L[k, a] · P_R[k, b]  -> [d_phm, d_phm, d_phm]
-        shared = self.phm_rule_left.unsqueeze(2) * self.phm_rule_right.unsqueeze(1)
+        # Rule slices S[g, k, a, b] = P_L[g, k, a] · P_R[g, k, b]
+        # -> [groups, d_phm, d_phm, d_phm]
+        rules = self.phm_rule_left.unsqueeze(-1) * self.phm_rule_right.unsqueeze(-2)
+        if rules.shape[0] == 1 and self.num_experts > 1:
+            # shared scope: broadcast the single rule group over all experts
+            rules = rules.expand(self.num_experts, -1, -1, -1)
 
-        # Kronecker product with the shared slice as the LEFT operand (Eq. 3):
+        # Kronecker product with the rule slice as the LEFT operand (Eq. 3):
         #   (S_k ⊗ E_k)[(a·n_in + i), (b·n_out + j)] = S_k[a, b] · E_k[i, j]
         # summed over the d_phm slices k.
-        H = torch.einsum("kab,ekij->eaibj", shared, expert_factors)
+        H = torch.einsum("ekab,ekij->eaibj", rules, expert_factors)
         H = H.reshape(self.num_experts, self.in_features, self.out_features)
         return self.dropout(H)
 

@@ -47,6 +47,13 @@ python train.py --dataset DomainNet --test_domain 0 --grad_checkpoint
 # parameter accounting, and the open_clip block layout on this machine)
 python scripts/sanity_check.py
 
+# After training: generate all report figures (loss/accuracy curves, expert
+# utilization, per-domain results, parameter budget, ... as PNG+PDF)
+python scripts/make_figures.py --output_dir outputs --figures_dir figures
+# extra checkpoint-based figures (routing maps, confusion matrix, t-SNE, ...)
+python scripts/make_figures.py --model-figures \
+    --checkpoint outputs/OfficeHome_domain0_GCN_full_seed0/best_model.pt
+
 # Resume from a checkpoint
 python train.py --dataset PACS --test_domain 0 --resume outputs/PACS_domain0_GCN_radius_seed0/best_model.pt
 
@@ -93,7 +100,8 @@ gnn-moe/
 │   ├── download_data.py     # Dataset download script
 │   ├── run_benchmark.py     # Full benchmark runner
 │   ├── run_ablation.py      # Ablation study runner
-│   └── sanity_check.py      # Preflight checks (Eq. 3/8/11, params, layout)
+│   ├── sanity_check.py      # Preflight checks (Eq. 3/8/11, params, layout)
+│   └── make_figures.py      # Report figures from outputs/ (+ checkpoint extras)
 ├── train.py                 # Main training loop
 └── evaluate.py              # Evaluation script
 ```

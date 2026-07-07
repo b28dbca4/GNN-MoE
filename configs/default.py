@@ -34,6 +34,12 @@ class ModelConfig:
     )
     phm_dim: int = 128                         # dphm, PHM dimension
     expert_dropout: float = 0.1                # Dropout on H_i in Eq. 3
+    # PHM rule matrices (P_L, P_R) instantiation:
+    #   "expert" = one pair per expert  -> ~1.82M trainable, matches the
+    #              paper's published budget (Table 1: 1.8M)
+    #   "shared" = one pair per layer   -> ~1.23M, literal reading of the
+    #              H_shared notation (no expert index)
+    phm_rule_scope: str = "expert"
 
     # GNN Router
     gnn_type: str = "GCN"                      # GCN | GAT | SAGE
