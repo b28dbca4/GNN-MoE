@@ -121,9 +121,16 @@ def main():
     print(f"Seeds: {args.seeds}")
     print(f"Total experiments: {num_domains * len(args.seeds)}")
 
-    # Run all experiments
+    # Run all experiments (finished runs are skipped, so the benchmark can be
+    # resumed across Kaggle sessions by restoring the outputs/ directory)
     for test_domain in range(num_domains):
         for seed in args.seeds:
+            exp_name = (f"{args.dataset}_domain{test_domain}_"
+                        f"{args.gnn_type}_{args.graph_type}_seed{seed}")
+            if os.path.exists(os.path.join(args.output_dir, exp_name,
+                                           "history.json")):
+                print(f"Skipping {exp_name} (history.json already exists)")
+                continue
             success = run_single_experiment(
                 args.dataset, test_domain, args.gnn_type, args.graph_type,
                 seed, args.data_dir, args.output_dir, args.device,

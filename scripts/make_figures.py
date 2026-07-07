@@ -18,6 +18,9 @@ Part A (always available — needs only outputs/**/history.json):
   global:
     12 trainable-parameter budget breakdown (analytic, both PHM rule scopes)
     13 overall comparison vs paper across datasets
+    20 ablation studies (from ablation_*.json written by run_ablation.py):
+       Table 2 GNN type, Table 3 graph type, Table 4 radius,
+       Table 5 capacity/regularization, PHM rule scope
 
 Part B (optional, --model-figures — needs a checkpoint, the dataset and
 open_clip weights; run on Kaggle after training):
@@ -120,6 +123,11 @@ def load_runs(output_dir):
     groups = defaultdict(lambda: defaultdict(dict))
     for path in sorted(glob.glob(os.path.join(output_dir, "**", "history.json"),
                                  recursive=True)):
+        # ablation runs live under .../ablations/<setting>/ and mix different
+        # hyperparameters under identical run names — they get their own
+        # figures (fig_ablations) instead of polluting the benchmark curves.
+        if "ablations" in os.path.normpath(path).split(os.sep):
+            continue
         run_name = os.path.basename(os.path.dirname(path))
         m = RUN_RE.match(run_name)
         if not m:
@@ -603,6 +611,58 @@ def fig_param_budget(figures_dir, formats):
     save(fig, figures_dir, "12_param_budget", formats)
 
 
+ABLATION_TITLES = {
+    "gnn_type": "GNN architecture (Table 2)",
+    "graph_type": "Graph construction (Table 3)",
+    "radius": "Radius threshold $r_{th}$ (Table 4)",
+    "capacity_hidden": "GNN hidden channels (Table 5)",
+    "capacity_layers": "GNN layers (Table 5)",
+    "capacity_dropout": "GNN dropout (Table 5)",
+    "rule_scope": "PHM rule scope (param budget)",
+}
+
+
+def fig_ablations(output_dir, figures_dir, formats):
+    """One figure per ablation_*.json written by scripts/run_ablation.py."""
+    paths = sorted(glob.glob(os.path.join(output_dir, "**", "ablation_*.json"),
+                             recursive=True))
+    for path in paths:
+        with open(path) as f:
+            data = json.load(f)
+        studies = [(k, v) for k, v in data.items()
+                   if v and any(accs for accs in v.values())]
+        if not studies:
+            continue
+        n = len(studies)
+        fig, axes = plt.subplots(1, n, figsize=(0.9 + 3.1 * n, 3.3))
+        axes = np.atleast_1d(axes)
+        for ax, (study, res) in zip(axes, studies):
+            names = [k for k, accs in res.items() if accs]
+            means = [100 * np.mean(res[k]) for k in names]
+            stds = [100 * np.std(res[k]) for k in names]
+            xs = np.arange(len(names))
+            ax.errorbar(xs, means, yerr=stds, fmt="o", ms=8, color=CAT[0],
+                        ecolor=CAT[0], elinewidth=1.5, capsize=4, zorder=4)
+            for x, m, s in zip(xs, means, stds):
+                ax.annotate(f"{m:.2f}", (x, m + s), xytext=(0, 6),
+                            textcoords="offset points", ha="center",
+                            fontsize=8, fontweight="semibold", color=INK)
+            ax.set_xticks(xs, names, fontsize=8,
+                          rotation=30 if max(len(s) for s in names) > 6 else 0)
+            ax.set_title(ABLATION_TITLES.get(study, study), fontsize=9)
+            ax.set_xlim(-0.5, len(names) - 0.5)
+            lo, hi = min(np.subtract(means, stds)), max(np.add(means, stds))
+            pad = max(0.4, 0.25 * (hi - lo))
+            ax.set_ylim(lo - pad, hi + 2.2 * pad)
+            style_axis(ax)
+        axes[0].set_ylabel("test accuracy (%)")
+        base = os.path.splitext(os.path.basename(path))[0]
+        fig.suptitle(f"Ablations — {base.replace('ablation_', '').replace('_', ' ')} "
+                     f"(mean ± std over seeds)", fontweight="semibold")
+        fig.tight_layout()
+        save(fig, figures_dir, f"20_{base}", formats)
+
+
 def fig_overall_vs_paper(results_by_dataset, figures_dir, formats):
     """Grouped bars: our overall mean vs paper reference, per dataset."""
     ds_list = [d for d in results_by_dataset if d in PAPER_REFERENCE]
@@ -959,6 +1019,8 @@ def main():
     fig_param_budget(args.figures_dir, args.formats)
     if overall_by_dataset:
         fig_overall_vs_paper(overall_by_dataset, args.figures_dir, args.formats)
+    fig_ablations(args.output_dir, os.path.join(args.figures_dir, "ablations"),
+                  args.formats)
 
     if args.model_figures:
         if not args.checkpoint:

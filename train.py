@@ -62,6 +62,15 @@ def parse_args():
     parser.add_argument("--radius", type=float, default=2.9)
     parser.add_argument("--num_experts", type=int, default=4)
     parser.add_argument("--phm_dim", type=int, default=128)
+    parser.add_argument("--phm_rule_scope", type=str, default="expert",
+                        choices=["expert", "shared"],
+                        help="PHM rule matrices per expert (paper 1.8M) or shared per layer")
+    parser.add_argument("--expert_dropout", type=float, default=0.1,
+                        help="Dropout on the expert update matrices H_i (Eq. 3)")
+    # GNN router capacity / regularization (paper Table 5 ablations)
+    parser.add_argument("--gnn_hidden_dim", type=int, default=128)
+    parser.add_argument("--gnn_num_layers", type=int, default=1)
+    parser.add_argument("--gnn_dropout", type=float, default=0.1)
 
     # Training
     parser.add_argument("--epochs", type=int, default=8)
@@ -113,6 +122,11 @@ def build_config(args) -> Config:
         radius_threshold=args.radius,
         num_experts=args.num_experts,
         phm_dim=args.phm_dim,
+        phm_rule_scope=args.phm_rule_scope,
+        expert_dropout=args.expert_dropout,
+        gnn_hidden_dim=args.gnn_hidden_dim,
+        gnn_num_layers=args.gnn_num_layers,
+        gnn_dropout=args.gnn_dropout,
     )
     train_cfg = TrainConfig(
         epochs=args.epochs,
