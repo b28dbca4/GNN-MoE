@@ -40,7 +40,12 @@ torchrun --nproc_per_node=2 train.py --dataset PACS --test_domain 0 --gnn_type G
 python train.py --dataset OfficeHome --test_domain 0 --gnn_type GCN --no_distributed
 
 # Memory-tight (16GB T4): mixed precision is ON by default; add checkpointing
-python train.py --dataset DomainNet --test_domain 0 --grad_checkpoint --batch_size 16
+# NOTE: --batch_size is the GLOBAL batch (paper: 32), split across GPUs under DDP
+python train.py --dataset DomainNet --test_domain 0 --grad_checkpoint
+
+# Preflight sanity checks (no downloads needed; validates Eq. 3/8/11 wiring,
+# parameter accounting, and the open_clip block layout on this machine)
+python scripts/sanity_check.py
 
 # Resume from a checkpoint
 python train.py --dataset PACS --test_domain 0 --resume outputs/PACS_domain0_GCN_radius_seed0/best_model.pt
@@ -87,7 +92,8 @@ gnn-moe/
 ├── scripts/
 │   ├── download_data.py     # Dataset download script
 │   ├── run_benchmark.py     # Full benchmark runner
-│   └── run_ablation.py      # Ablation study runner
+│   ├── run_ablation.py      # Ablation study runner
+│   └── sanity_check.py      # Preflight checks (Eq. 3/8/11, params, layout)
 ├── train.py                 # Main training loop
 └── evaluate.py              # Evaluation script
 ```
@@ -100,7 +106,7 @@ gnn-moe/
 | Learning rate | 1e-4 |
 | Weight decay | 1e-5 |
 | Epochs | 8 |
-| Batch size | 32 |
+| Batch size | 32 (global; split across GPUs under DDP) |
 | Num experts (Ne) | 4 |
 | Expert ranks | [1, 2, 4, 8] |
 | PHM dimension (dphm) | 128 |

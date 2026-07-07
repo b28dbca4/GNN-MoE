@@ -55,6 +55,22 @@ class CLIPViTBackbone(nn.Module):
         self.transformer = vit.transformer  # contains .resblocks
         self.ln_post = vit.ln_post          # post-transformer layer norm
 
+        # PatchDropout (Identity unless the model config enables it)
+        self.patch_dropout = getattr(vit, "patch_dropout", nn.Identity())
+
+        # Token layout expected by the encoder blocks.
+        # open_clip <= 2.24 builds nn.MultiheadAttention with the default
+        # batch_first=False, so resblocks expect LND ([seq, batch, dim]) and
+        # callers must permute. Newer open_clip (>= 2.26 / 3.x) constructs the
+        # attention with batch_first=True and feeds NLD directly. Hard-coding
+        # either layout silently computes attention over the WRONG axis on the
+        # other version, so detect it from the installed model.
+        attn0 = vit.transformer.resblocks[0].attn
+        self._blocks_batch_first = bool(
+            getattr(attn0, "batch_first",
+                    getattr(vit.transformer, "batch_first", False))
+        )
+
         # Freeze everything
         for param in self.parameters():
             param.requires_grad = False
@@ -63,7 +79,8 @@ class CLIPViTBackbone(nn.Module):
         self.num_blocks = len(vit.transformer.resblocks)
 
         print(f"[Backbone] Loaded {model_name} ({pretrained})")
-        print(f"  embed_dim={self.embed_dim}, blocks={self.num_blocks}")
+        print(f"  embed_dim={self.embed_dim}, blocks={self.num_blocks}, "
+              f"block layout={'NLD (batch_first)' if self._blocks_batch_first else 'LND'}")
         print(f"  Total params: {sum(p.numel() for p in self.parameters()):,} (all frozen)")
 
     def patch_embed(self, x: torch.Tensor) -> torch.Tensor:
@@ -94,7 +111,9 @@ class CLIPViTBackbone(nn.Module):
         # Add positional embedding
         x = x + self.positional_embedding.unsqueeze(0)
 
-        # Pre-LayerNorm
+        # PatchDropout (Identity for CLIP ViT-B/16) + pre-LayerNorm,
+        # mirroring open_clip's VisionTransformer.forward
+        x = self.patch_dropout(x)
         x = self.ln_pre(x)
 
         return x
@@ -107,8 +126,9 @@ class CLIPViTBackbone(nn.Module):
         """
         Run a single transformer block.
 
-        Note: CLIP ViT uses (seq_len, batch, dim) internally,
-        so we need to handle the transpose.
+        The permute is applied only when the installed open_clip version
+        builds blocks in LND ([seq, batch, dim]) layout — see the
+        `_blocks_batch_first` detection in __init__.
 
         Args:
             x: [B, N, D] input
@@ -118,7 +138,9 @@ class CLIPViTBackbone(nn.Module):
             output: [B, N, D]
         """
         block = self.transformer.resblocks[block_idx]
-        # CLIP ViT expects [N, B, D] format
+        if self._blocks_batch_first:
+            return block(x)
+        # Older open_clip expects [N, B, D]
         x = x.permute(1, 0, 2)
         x = block(x)
         x = x.permute(1, 0, 2)

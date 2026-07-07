@@ -73,8 +73,8 @@ def evaluate_detailed(model, test_loader, device, num_classes):
                 class_correct[label] += 1
 
         # Expert utilization
-        if len(outputs["all_routing_logits"]) > 0:
-            expert_tracker.update(outputs["all_routing_logits"][0])
+        if len(outputs["all_routing_weights"]) > 0:
+            expert_tracker.update(outputs["all_routing_weights"][0])
 
         all_preds.extend(preds.cpu().numpy().tolist())
         all_labels.extend(labels.cpu().numpy().tolist())

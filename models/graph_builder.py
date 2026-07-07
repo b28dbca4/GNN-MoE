@@ -156,12 +156,21 @@ class GraphBuilder:
 
         self._coords = get_patch_coordinates(grid_size)
 
+        # Per-device cache: the graph is constant, so transfer it to each
+        # device once instead of copying host->device on every forward.
+        self._edge_index_cache = {}
+
         print(f"[GraphBuilder] type={graph_type}, grid={grid_size}x{grid_size}, "
               f"nodes={grid_size**2}, edges={self._edge_index.shape[1]}")
 
     def get_edge_index(self, device: torch.device) -> torch.Tensor:
-        """Return edge_index on the specified device."""
-        return self._edge_index.to(device)
+        """Return edge_index on the specified device (cached per device)."""
+        key = str(device)
+        cached = self._edge_index_cache.get(key)
+        if cached is None:
+            cached = self._edge_index.to(device)
+            self._edge_index_cache[key] = cached
+        return cached
 
     def get_coords(self, device: torch.device) -> torch.Tensor:
         """Return patch coordinates on the specified device."""

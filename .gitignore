@@ -2,7 +2,12 @@
 __pycache__/
 *.py[codz]
 *$py.class
-
+GNN-MoE_ Context-Aware Patch Routing using GNNs for Parameter-Efficient Domain Generalization_files/
+.claude/ 
+.agents/ 
+.codex/ 
+outputs/
+GNN-MoE_ Context-Aware Patch Routing using GNNs for Parameter-Efficient Domain Generalization.html
 # C extensions
 *.so
 

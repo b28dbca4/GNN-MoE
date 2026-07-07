@@ -27,12 +27,13 @@ class ModelConfig:
     # Which projections to replace: "qkv" means replace the QKV linear
     moe_target: str = "qkv"
 
-    # Experts
+    # Experts (Eq. 3)
     num_experts: int = 4                       # Ne = 4
     expert_ranks: List[int] = field(
-        default_factory=lambda: [1, 2, 4, 8]  # r_i for each expert
+        default_factory=lambda: [1, 2, 4, 8]  # r_i: rank of each expert's low-rank factors
     )
-    phm_dim: int = 128                         # dphm, PHM factorization dimension
+    phm_dim: int = 128                         # dphm, PHM dimension
+    expert_dropout: float = 0.1                # Dropout on H_i in Eq. 3
 
     # GNN Router
     gnn_type: str = "GCN"                      # GCN | GAT | SAGE
@@ -44,8 +45,8 @@ class ModelConfig:
     graph_type: str = "full"                   # spatial | radius | full
     radius_threshold: float = 2.9              # r_th for radius ablations
 
-    # Noisy gating
-    noise_std: float = 1.0                     # ε_noise std for exploration
+    # Noisy gating (Eq. 8): ε_noise ~ N(0, (gate_noise / Ne)²)
+    gate_noise: float = 1.0                    # gate_noise scale (std = gate_noise/Ne)
     temperature: float = 1.0                   # τ for softmax temperature
 
 
@@ -61,7 +62,8 @@ class TrainConfig:
 
     # Schedule
     epochs: int = 8
-    batch_size: int = 32                        # per-GPU batch size under DDP
+    batch_size: int = 32                        # GLOBAL batch size (paper: 32);
+                                                # divided across GPUs under DDP
     num_workers: int = 4                        # per-GPU process workers
     persistent_workers: bool = True
     prefetch_factor: int = 2

@@ -1,16 +1,19 @@
 """
-GNN Router for GNN-MoE.
+GNN Router for GNN-MoE (Sec. 3.2 of the paper).
 
 The router operates on inter-patch graphs to produce routing weights
 G(X) ∈ R^(B×N×Ne) that assign each patch to experts.
 
-Key design from paper:
-  - CLS token routing is derived from average patch routing weights
-  - Patch tokens are routed via GNN on the patch graph
-  - Noisy gating: Scores + ε_noise, then softmax with temperature τ
-  - Final routing: G(X) = CONCAT(W_cls, W_patches)
+Paper-faithful details:
+  - GNN layers follow Eq. 6: every layer applies the activation σ.
+    LayerNorm is applied between GNN layers when L_GNN > 1.
+  - Eq. 7: an MLP (MLP_router) projects contextual embeddings to scores.
+  - Eq. 8: W_patches = Softmax((Scores + ε_noise) / τ) with
+    ε_noise ~ N(0, (gate_noise / Ne)² I), noise applied only during training.
+  - Eq. 9: CLS token weights are the mean of the patch weights.
+  - G(X) = CONCAT(W_cls, W_patches).
 
-Supports three GNN architectures: GCN, GAT, GraphSAGE
+Supports three GNN architectures: GCN, GAT, GraphSAGE.
 """
 
 import torch
@@ -23,10 +26,10 @@ from torch_geometric.nn import GCNConv, GATConv, SAGEConv
 
 class GNNRouterBackbone(nn.Module):
     """
-    GNN backbone that processes patch features on the inter-patch graph.
+    GNN backbone + MLP_router head producing routing scores on the patch graph.
 
     Input: patch features [B*N, D] + edge_index [2, E]
-    Output: routing logits [B*N, Ne]
+    Output: routing scores [B*N, Ne]
     """
 
     def __init__(
@@ -72,8 +75,12 @@ class GNNRouterBackbone(nn.Module):
             if i < num_layers - 1:
                 self.norms.append(nn.LayerNorm(out_channels))
 
-        # Final projection to Ne routing scores
-        self.score_proj = nn.Linear(hidden_dim, num_experts)
+        # Eq. 7: MLP_router projecting contextual embeddings to Ne scores.
+        self.score_proj = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.ReLU(inplace=True),
+            nn.Linear(hidden_dim, num_experts),
+        )
 
     def forward(self, x: torch.Tensor, edge_index: torch.Tensor) -> torch.Tensor:
         """
@@ -85,11 +92,13 @@ class GNNRouterBackbone(nn.Module):
             scores: [total_nodes, Ne] routing scores (before softmax)
         """
         for i in range(self.num_layers):
+            # Eq. 6: σ is part of every GNN layer; dropout follows the
+            # activation so the configured rate is effective even for L = 1.
             x = self.convs[i](x, edge_index)
+            x = F.relu(x)
+            x = F.dropout(x, p=self.dropout, training=self.training)
             if i < self.num_layers - 1:
                 x = self.norms[i](x)
-                x = F.relu(x)
-                x = F.dropout(x, p=self.dropout, training=self.training)
 
         scores = self.score_proj(x)
         return scores
@@ -101,7 +110,8 @@ class GNNRouter(nn.Module):
 
     From the paper:
       - Patch tokens: W_patches = Softmax((GNN_scores + ε_noise) / τ)
-      - CLS token: W_cls = mean(W_patches)
+        with ε_noise ~ N(0, (gate_noise / Ne)²) (Eq. 8)
+      - CLS token: W_cls = mean(W_patches) (Eq. 9)
       - G(X) = CONCAT(W_cls, W_patches)
     """
 
@@ -113,12 +123,13 @@ class GNNRouter(nn.Module):
         gnn_type: str = "GCN",
         num_layers: int = 1,
         dropout: float = 0.1,
-        noise_std: float = 1.0,
+        gate_noise: float = 1.0,
         temperature: float = 1.0,
     ):
         super().__init__()
         self.num_experts = num_experts
-        self.noise_std = noise_std
+        # Eq. 8: ε_noise ~ N(0, (gate_noise / Ne)² I)
+        self.noise_std = gate_noise / num_experts
         self.temperature = temperature
 
         # Cache for batched edge_index keyed by (B, N, device, edge_id).
@@ -174,8 +185,10 @@ class GNNRouter(nn.Module):
             has_cls_token: whether x[:, 0] is a CLS token
 
         Returns:
-            routing_weights: [B, N_total, Ne] softmax routing weights
-            routing_logits: [B, N_total, Ne] raw logits (for aux loss)
+            routing_weights: [B, N_total, Ne] routing matrix G(X). These are
+                the exact probabilities used to mix experts (Eq. 8-9), so the
+                load-balancing loss (Eq. 11) must consume this tensor.
+            routing_logits: [B, N_total, Ne] pre-softmax scores (diagnostics)
         """
         B = x.shape[0]
 
@@ -199,7 +212,7 @@ class GNNRouter(nn.Module):
         patch_logits_flat = self.gnn_router(x_flat, batched_edge_index)  # [B*N, Ne]
         patch_logits = patch_logits_flat.view(B, N, self.num_experts)
 
-        # Noisy gating (only during training)
+        # Noisy gating, Eq. 8 (only during training)
         if self.training and self.noise_std > 0:
             noise = torch.randn_like(patch_logits) * self.noise_std
             patch_logits_noisy = patch_logits + noise
@@ -211,7 +224,7 @@ class GNNRouter(nn.Module):
 
         # --- Concatenate CLS + patches ---
         if has_cls_token:
-            # Paper Eq. 9: class-token weights are derived from patch weights.
+            # Paper Eq. 9: class-token weights are the mean of the patch weights.
             cls_weights = patch_weights.mean(dim=1, keepdim=True)
             cls_logits = patch_logits.mean(dim=1, keepdim=True)
             routing_weights = torch.cat([cls_weights, patch_weights], dim=1)

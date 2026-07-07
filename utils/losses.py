@@ -1,11 +1,14 @@
 """
-Loss functions for GNN-MoE.
+Loss functions for GNN-MoE (Sec. 3.3 of the paper).
 
-Total loss = L_task + λ_aux * L_aux
+Eq. 10:  L_total = L_task + λ_aux · L_aux
 
 Where:
   - L_task: standard cross-entropy classification loss
-  - L_aux: soft load-balancing loss over routing probabilities
+  - L_aux (Eq. 11): soft load-balancing loss over the routing matrix,
+        L_aux = (Ne / N_T²) · Σ_i (Σ_s P_s,i)²,   P_s,i = G(X)_s,i
+    i.e. it is computed on the ACTUAL routing probabilities used to mix the
+    experts (after gating noise and temperature, Eq. 8), not on raw logits.
 """
 
 import torch
@@ -16,7 +19,7 @@ from typing import List
 
 class LoadBalancingLoss(nn.Module):
     """
-    Auxiliary loss for expert load balancing.
+    Auxiliary loss for expert load balancing (Eq. 11).
 
     Encourages each expert to receive roughly equal routing weight,
     preventing expert collapse (where one expert dominates).
@@ -24,7 +27,7 @@ class LoadBalancingLoss(nn.Module):
     Uses the soft routing load from the paper instead of Switch-style hard
     argmax assignments:
 
-        L_aux = Ne * Σ_i mean_tokens(p_i)^2
+        L_aux = Ne * Σ_i mean_tokens(P_i)²  ==  (Ne / N_T²) Σ_i (Σ_s P_s,i)²
 
     Uniform routing gives 1.0; collapsed routing approaches Ne.
     """
@@ -38,14 +41,15 @@ class LoadBalancingLoss(nn.Module):
         self,
         routing: torch.Tensor,
         *,
-        input_is_probs: bool = False,
+        input_is_probs: bool = True,
     ) -> torch.Tensor:
         """
-        Compute load balancing loss from routing logits or probabilities.
+        Compute load balancing loss from the routing matrix.
 
         Args:
-            routing: [B, N, Ne] raw routing scores or probabilities
-            input_is_probs: set True when `routing` is already softmaxed
+            routing: [B, N, Ne] routing probabilities G(X) (default), or raw
+                scores when input_is_probs=False (softmaxed internally).
+            input_is_probs: set False only when `routing` holds raw logits.
 
         Returns:
             loss: scalar auxiliary loss
@@ -57,8 +61,10 @@ class LoadBalancingLoss(nn.Module):
 
         routing_probs = routing if input_is_probs else F.softmax(routing, dim=-1)
 
-        # Paper balances patch routing. The class token routing is derived from
-        # patch means, so counting it again would bias the load statistics.
+        # Eq. 9 sets the class-token row to the mean of the patch rows, so the
+        # per-expert mean over (CLS + patches) equals the mean over patches
+        # alone — dropping the CLS row leaves the loss value unchanged while
+        # keeping the statistics purely about patch routing.
         if self.exclude_cls and routing_probs.shape[1] > 1:
             routing_probs = routing_probs[:, 1:, :]
 
@@ -68,11 +74,12 @@ class LoadBalancingLoss(nn.Module):
 
 class GNNMoELoss(nn.Module):
     """
-    Combined loss for GNN-MoE training.
+    Combined loss for GNN-MoE training (Eq. 10).
 
     L_total = L_task + λ_aux * L_aux
 
-    L_aux is computed across all GNN-MoE layers and averaged.
+    L_aux is computed on the routing matrices G(X) of all GNN-MoE layers
+    and averaged across layers.
     """
 
     def __init__(self, num_experts: int = 4, lambda_aux: float = 0.01):
@@ -85,7 +92,7 @@ class GNNMoELoss(nn.Module):
         self,
         logits: torch.Tensor,
         targets: torch.Tensor,
-        all_routing_logits: List[torch.Tensor],
+        all_routing_weights: List[torch.Tensor],
     ) -> dict:
         """
         Compute total loss.
@@ -93,7 +100,8 @@ class GNNMoELoss(nn.Module):
         Args:
             logits: [B, C] predicted class logits
             targets: [B] ground truth labels
-            all_routing_logits: list of [B, N, Ne] from each GNN-MoE layer
+            all_routing_weights: list of [B, N, Ne] routing matrices G(X)
+                (post-softmax probabilities) from each GNN-MoE layer
 
         Returns:
             dict with:
@@ -105,8 +113,11 @@ class GNNMoELoss(nn.Module):
         l_task = self.task_loss(logits, targets)
 
         # Auxiliary loss (averaged across all MoE layers)
-        if len(all_routing_logits) > 0:
-            aux_losses = [self.aux_loss(rl) for rl in all_routing_logits]
+        if len(all_routing_weights) > 0:
+            aux_losses = [
+                self.aux_loss(rw, input_is_probs=True)
+                for rw in all_routing_weights
+            ]
             l_aux = sum(aux_losses) / len(aux_losses)
         else:
             l_aux = torch.tensor(0.0, device=logits.device)

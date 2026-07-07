@@ -71,16 +71,17 @@ class ExpertUtilizationTracker:
         self.expert_counts = np.zeros(self.num_experts)
         self.total_assignments = 0
 
-    def update(self, routing_logits: torch.Tensor):
+    def update(self, routing_weights: torch.Tensor):
         """
         Args:
-            routing_logits: [B, N, Ne] routing scores
+            routing_weights: [B, N, Ne] routing probabilities G(X)
+                (rows sum to 1; the CLS row is dropped from the statistics)
         """
         with torch.no_grad():
-            routing_probs = torch.softmax(routing_logits, dim=-1)
+            routing_probs = routing_weights
             if routing_probs.shape[1] > 1:
                 routing_probs = routing_probs[:, 1:, :]
-            loads = routing_probs.sum(dim=(0, 1)).cpu().numpy()
+            loads = routing_probs.sum(dim=(0, 1)).float().cpu().numpy()
             self.expert_counts += loads
             self.total_assignments += routing_probs.shape[0] * routing_probs.shape[1]
 

@@ -33,6 +33,7 @@ from data.datasets import DGDataset
 from utils.losses import GNNMoELoss
 from utils.metrics import AccuracyMeter, AverageMeter, ExpertUtilizationTracker
 from utils.param_report import (
+    expected_trainable_parameters,
     format_trainable_parameters,
     report_parameters,
     validate_paper_faithful_parameters,
@@ -65,7 +66,7 @@ def parse_args():
     # Training
     parser.add_argument("--epochs", type=int, default=8)
     parser.add_argument("--batch_size", type=int, default=32,
-                        help="per-GPU batch size under DDP")
+                        help="GLOBAL batch size (paper: 32); divided across GPUs under DDP")
     parser.add_argument("--lr", type=float, default=1e-4)
     parser.add_argument("--lr_classifier", type=float, default=None,
                         help="classifier head LR (defaults to --lr)")
@@ -158,15 +159,6 @@ def maybe_tqdm(iterable, **kwargs):
     return iterable
 
 
-def expected_trainable_range(num_classes: int) -> tuple:
-    """
-    Allow for dataset-specific classifier size while keeping the MoE/router
-    parameter budget near the paper-faithful 2.0M-2.2M range.
-    """
-    upper = 2_200_000 + max(0, num_classes - 65) * 800
-    return (2_000_000, upper)
-
-
 def build_model_serialized(config, device, world_size):
     """
     Construct the model one rank at a time so concurrent processes do not race
@@ -204,8 +196,8 @@ def train_one_epoch(
         with autocast(device_type=device.type, enabled=use_amp):
             outputs = model(images)
             logits = outputs["logits"]
-            all_routing_logits = outputs["all_routing_logits"]
-            loss_dict = criterion(logits, labels, all_routing_logits)
+            all_routing_weights = outputs["all_routing_weights"]
+            loss_dict = criterion(logits, labels, all_routing_weights)
             total_loss = loss_dict["total_loss"]
 
         # Backward with grad scaling
@@ -222,8 +214,8 @@ def train_one_epoch(
         task_loss_meter.update(loss_dict["task_loss"].item(), batch_size)
         aux_loss_meter.update(loss_dict["aux_loss"].item(), batch_size)
         acc_meter.update(logits.detach(), labels)
-        if len(all_routing_logits) > 0:
-            expert_tracker.update(all_routing_logits[0].detach())
+        if len(all_routing_weights) > 0:
+            expert_tracker.update(all_routing_weights[0].detach())
 
         # One-time per-GPU memory log to confirm both T4s are active
         if epoch == 1 and batch_idx == 0:
@@ -264,7 +256,7 @@ def evaluate(model, data_loader, criterion, device, use_amp) -> dict:
         with autocast(device_type=device.type, enabled=use_amp):
             outputs = model(images)
             logits = outputs["logits"]
-            loss_dict = criterion(logits, labels, outputs["all_routing_logits"])
+            loss_dict = criterion(logits, labels, outputs["all_routing_weights"])
 
         bs = labels.size(0)
         loss_sum += loss_dict["total_loss"].float() * bs
@@ -326,7 +318,14 @@ def train_worker(local_rank: int, world_size: int, args):
                   f"GradCkpt: {config.train.grad_checkpoint}")
             print("=" * 60, flush=True)
 
-        # Dataset + (distributed) dataloaders
+        # Dataset + (distributed) dataloaders.
+        # config.train.batch_size is the GLOBAL batch size (paper: 32); each
+        # DDP rank loads batch_size / world_size samples per step.
+        per_gpu_batch = max(1, config.train.batch_size // world_size)
+        if is_main_process() and world_size > 1:
+            print(f"Global batch {config.train.batch_size} -> "
+                  f"{per_gpu_batch} per GPU x {world_size} GPUs", flush=True)
+
         dg_dataset = DGDataset(
             dataset_name=config.data.dataset,
             data_dir=config.data.data_dir,
@@ -336,7 +335,7 @@ def train_worker(local_rank: int, world_size: int, args):
             seed=args.seed,
         )
         train_loader, val_loader, test_loader = dg_dataset.get_dataloaders(
-            batch_size=config.train.batch_size,
+            batch_size=per_gpu_batch,
             num_workers=config.train.num_workers,
             distributed=distributed,
             rank=get_rank(),
@@ -352,16 +351,23 @@ def train_worker(local_rank: int, world_size: int, args):
         validate_paper_faithful_parameters(
             raw_model,
             embed_dim=config.model.embed_dim,
-            expected_trainable_range=expected_trainable_range(config.num_classes),
+            expected_trainable=expected_trainable_parameters(
+                config.model, config.num_classes
+            ),
         )
         if is_main_process():
             print(report_parameters(raw_model), flush=True)
             print(format_trainable_parameters(raw_model), flush=True)
 
         if distributed:
+            # broadcast_buffers=False: the only buffers are the constant
+            # FrozenLinear QKV clones (identical on every rank by
+            # construction), so the default per-step ~40MB buffer broadcast
+            # is pure overhead on the T4 pair.
             model = DDP(
                 raw_model, device_ids=[local_rank],
                 find_unused_parameters=False,
+                broadcast_buffers=False,
                 static_graph=config.train.grad_checkpoint,
             )
         else:

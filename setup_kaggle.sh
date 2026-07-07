@@ -13,12 +13,15 @@ echo "==> 1. Verify GPUs"
 nvidia-smi || echo "nvidia-smi not available (CPU session?)"
 python -c "import torch; print('GPUs visible:', torch.cuda.device_count())"
 
-echo "==> 2. Install dependencies"
+echo "==> 2. Install dependencies (pinned — keep in sync with requirements.txt)"
 # torch / torchvision are preinstalled on Kaggle — do NOT reinstall (would break CUDA).
-pip install -q open_clip_torch timm tqdm gdown
+# open_clip is pinned for reproducibility; the backbone additionally
+# auto-detects the block layout (LND vs batch_first), so a newer open_clip
+# still runs correctly, but pinning keeps runs comparable.
+pip install -q open_clip_torch==2.24.0 timm==0.9.16 tqdm==4.66.4 gdown==5.2.0
 
 # torch_geometric: pure-Python core is enough for GCN/GAT/SAGE on recent PyG.
-pip install -q torch_geometric
+pip install -q torch_geometric==2.5.3
 # Optional compiled extras (faster scatter/sparse), matched to the installed torch+CUDA.
 # Non-fatal: PyG 2.4+ falls back to torch native ops if these are unavailable.
 TORCH_VERSION=$(python -c "import torch; print(torch.__version__.split('+')[0])")
@@ -49,4 +52,6 @@ echo ""
 echo "  # C) Single-GPU fallback:"
 echo "  python train.py --dataset PACS --test_domain 0 --gnn_type GCN --no_distributed"
 echo ""
-echo "  # Memory-tight? add: --grad_checkpoint --batch_size 16"
+echo "  # NOTE: --batch_size is the GLOBAL batch (paper: 32); it is split"
+echo "  # across the two T4s automatically (16 per GPU)."
+echo "  # Memory-tight? add: --grad_checkpoint"

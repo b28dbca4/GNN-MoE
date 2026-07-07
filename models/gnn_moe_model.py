@@ -107,11 +107,12 @@ class GNNMoEModel(nn.Module):
                 num_experts=mc.num_experts,
                 expert_ranks=mc.expert_ranks,
                 phm_dim=mc.phm_dim,
+                expert_dropout=mc.expert_dropout,
                 gnn_type=mc.gnn_type,
                 gnn_hidden_dim=mc.gnn_hidden_dim,
                 gnn_num_layers=mc.gnn_num_layers,
                 gnn_dropout=mc.gnn_dropout,
-                noise_std=mc.noise_std,
+                gate_noise=mc.gate_noise,
                 temperature=mc.temperature,
             )
 
@@ -137,7 +138,8 @@ class GNNMoEModel(nn.Module):
         Returns:
             dict with:
                 - logits: [B, num_classes] classification logits
-                - all_routing_logits: list of [B, N, Ne] for aux loss
+                - all_routing_weights: list of [B, N, Ne] routing matrices
+                  G(X) per MoE layer, for the aux loss (Eq. 11: P = G(X))
         """
         device = images.device
 
@@ -148,7 +150,7 @@ class GNNMoEModel(nn.Module):
         edge_index = self.graph_builder.get_edge_index(device)
 
         # 3. Forward through encoder blocks
-        all_routing_logits = []
+        all_routing_weights = []
         do_ckpt = self.use_grad_checkpoint and self.training
 
         for block_idx in range(self.backbone.num_blocks):
@@ -158,15 +160,15 @@ class GNNMoEModel(nn.Module):
                 # This block has a GNN-MoE layer
                 # We need to modify the attention computation
                 if do_ckpt:
-                    x, routing_logits = checkpoint.checkpoint(
+                    x, routing_weights = checkpoint.checkpoint(
                         self._forward_moe_block, x, block_idx, edge_index,
                         use_reentrant=False,
                     )
                 else:
-                    x, routing_logits = self._forward_moe_block(
+                    x, routing_weights = self._forward_moe_block(
                         x, block_idx, edge_index
                     )
-                all_routing_logits.append(routing_logits)
+                all_routing_weights.append(routing_weights)
             else:
                 # Standard frozen block. Only checkpoint once x is on the grad
                 # path (i.e., after the first trainable MoE block) — earlier
@@ -188,7 +190,7 @@ class GNNMoEModel(nn.Module):
 
         return {
             "logits": logits,
-            "all_routing_logits": all_routing_logits,
+            "all_routing_weights": all_routing_weights,
         }
 
     def _forward_moe_block(
@@ -210,7 +212,7 @@ class GNNMoEModel(nn.Module):
 
         Returns:
             output: [B, N, D]
-            routing_logits: [B, N, Ne]
+            routing_weights: [B, N, Ne] routing matrix G(X)
         """
         block = self.backbone.get_block(block_idx)
         moe_layer = self.moe_layers[str(block_idx)]
@@ -220,7 +222,7 @@ class GNNMoEModel(nn.Module):
         x_normed = block.ln_1(x)
 
         # GNN-MoE replaces QKV projection
-        qkv, routing_logits = moe_layer(
+        qkv, routing_weights = moe_layer(
             x_normed, edge_index, has_cls_token=True
         )
         # qkv: [B, N, 3*D]
@@ -251,13 +253,21 @@ class GNNMoEModel(nn.Module):
         if hasattr(block.attn, 'out_proj'):
             out = block.attn.out_proj(out)
 
+        # LayerScale (Identity for CLIP ViT-B, but kept for backbones that
+        # define ls_1/ls_2 so the residual branch matches the frozen block).
+        if hasattr(block, 'ls_1'):
+            out = block.ls_1(out)
+
         # Residual connection
         x = x + out
 
         # --- FFN (frozen) ---
-        x = x + block.mlp(block.ln_2(x))
+        mlp_out = block.mlp(block.ln_2(x))
+        if hasattr(block, 'ls_2'):
+            mlp_out = block.ls_2(mlp_out)
+        x = x + mlp_out
 
-        return x, routing_logits
+        return x, routing_weights
 
     def get_trainable_params(self):
         """Return only trainable parameters (for optimizer)."""
