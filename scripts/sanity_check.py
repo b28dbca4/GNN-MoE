@@ -260,6 +260,28 @@ def test_param_count():
                   per_layer == actual,
                   f"analytic={per_layer:,} actual={actual:,}")
 
+    # Ablation-4 (Table 5) router variants: hidden channels and depth change
+    # the router size — verify the analytic count still matches the modules.
+    for label, kw in [("hidden=64", {"gnn_hidden_dim": 64}),
+                      ("hidden=256", {"gnn_hidden_dim": 256}),
+                      ("layers=2", {"gnn_num_layers": 2})]:
+        mc = ModelConfig(gnn_type="SAGE", graph_type="radius", **kw)
+        frozen = nn.Linear(mc.embed_dim, 3 * mc.embed_dim)
+        layer = GNNMoELayer(
+            frozen_linear=frozen, embed_dim=mc.embed_dim,
+            num_experts=mc.num_experts, expert_ranks=mc.expert_ranks,
+            phm_dim=mc.phm_dim, expert_dropout=mc.expert_dropout,
+            phm_rule_scope=mc.phm_rule_scope, gnn_type=mc.gnn_type,
+            gnn_hidden_dim=mc.gnn_hidden_dim,
+            gnn_num_layers=mc.gnn_num_layers, gnn_dropout=mc.gnn_dropout,
+            gate_noise=mc.gate_noise, temperature=mc.temperature)
+        actual = sum(p.numel() for p in layer.parameters() if p.requires_grad)
+        full = expected_trainable_parameters(mc, 65)
+        clf = 2 * mc.embed_dim + mc.embed_dim * 65 + 65
+        per_layer = (full - clf) // len(mc.moe_block_indices)
+        check(f"SAGE capacity {label}: per-layer analytic == actual",
+              per_layer == actual, f"analytic={per_layer:,} actual={actual:,}")
+
     total_expert = expected_trainable_parameters(ModelConfig(), 65)
     total_shared = expected_trainable_parameters(
         ModelConfig(phm_rule_scope="shared"), 65)

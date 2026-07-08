@@ -10,6 +10,8 @@ outputs/
 GNN-MoE_ Context-Aware Patch Routing using GNNs for Parameter-Efficient Domain Generalization.html
 figures/
 docs/ 
+CUB-DG/
+Digits_DG/
 
 # C extensions
 *.so

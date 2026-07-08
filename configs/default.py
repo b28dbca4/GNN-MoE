@@ -139,6 +139,17 @@ DATASET_INFO = {
         "domains": ["clipart", "infograph", "painting", "quickdraw", "real", "sketch"],
         "num_domains": 6,
     },
+    # Extra benchmarks (local data/ layout: <domain>/<class>/*.jpg)
+    "CUB-DG": {
+        "num_classes": 200,
+        "domains": ["Art", "Cartoon", "Paint", "Photo"],
+        "num_domains": 4,
+    },
+    "Digits_DG": {
+        "num_classes": 10,
+        "domains": ["mnist", "mnist_m", "svhn", "syn"],
+        "num_domains": 4,
+    },
 }
 
 

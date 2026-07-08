@@ -166,6 +166,24 @@ class DGDataset:
                 ["sketch"],
             ],
         },
+        "CUB-DG": {
+            "subdir_candidates": ["CUB-DG", "CUB_DG", "cub_dg", "cub-dg"],
+            "domain_candidates": [
+                ["Art", "art"],
+                ["Cartoon", "cartoon"],
+                ["Paint", "paint", "Painting"],
+                ["Photo", "photo"],
+            ],
+        },
+        "Digits_DG": {
+            "subdir_candidates": ["Digits_DG", "digits_dg", "Digits-DG", "digits"],
+            "domain_candidates": [
+                ["mnist", "MNIST"],
+                ["mnist_m", "MNIST-M", "mnist-m"],
+                ["svhn", "SVHN"],
+                ["syn", "SYN", "synth"],
+            ],
+        },
     }
 
     def __init__(

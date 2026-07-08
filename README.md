@@ -49,6 +49,19 @@ On Kaggle you can instead `gdown` your own mirror zips into `data/` and unzip
 `Real World`/`Real_World`). For **DomainNet** (~0.6M images) prefer attaching
 it as a Kaggle Dataset and pass `--data_dir /kaggle/input/<your-dataset>`.
 
+**Extra benchmarks (local data only — no downloader):** `CUB-DG` (200 bird
+classes; Art / Cartoon / Paint / Photo) and `Digits_DG` (10 digit classes;
+mnist / mnist_m / svhn / syn) are supported as long as the folders exist under
+`data/` in the same `<domain>/<class>/*.jpg` layout. Digits images (28×28)
+are upscaled to 224×224 by the standard transform pipeline. All tooling —
+`train.py`, `run_benchmark.py`, `run_ablation.py`, `make_figures.py` — accepts
+them like any other dataset:
+
+```bash
+python scripts/run_benchmark.py --dataset CUB-DG    --gnn_type GCN --graph_type full
+python scripts/run_benchmark.py --dataset Digits_DG --gnn_type GCN --graph_type full
+```
+
 ## 2. Main benchmark — 5 datasets (Table 1)
 
 `run_benchmark.py` trains every leave-one-domain-out split × 3 seeds
@@ -260,6 +273,8 @@ gnn-moe/
 | OfficeHome | 65 | Art, Clipart, Product, Real | 12 |
 | TerraIncognita | 10 | L100, L38, L43, L46 | 12 |
 | DomainNet | 345 | Clipart, Infograph, Painting, Quickdraw, Real, Sketch | 18 |
+| CUB-DG (extra) | 200 | Art, Cartoon, Paint, Photo | 12 |
+| Digits_DG (extra) | 10 | mnist, mnist_m, svhn, syn | 12 |
 
 ## Paper Results (GCN, avg accuracy — reference for the comparison figure)
 

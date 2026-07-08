@@ -106,8 +106,10 @@ def save(fig, figures_dir, name, formats):
 # ------------------------------------------------------------------
 # Data loading / aggregation
 # ------------------------------------------------------------------
+# dataset names may contain '-' or '_' (e.g. CUB-DG, Digits_DG), so match
+# non-greedily up to the '_domain<idx>_' marker
 RUN_RE = re.compile(
-    r"(?P<dataset>[A-Za-z]+)_domain(?P<domain>\d+)_"
+    r"(?P<dataset>.+?)_domain(?P<domain>\d+)_"
     r"(?P<gnn>[A-Za-z0-9]+)_(?P<graph>[A-Za-z]+)_seed(?P<seed>\d+)$"
 )
 

@@ -27,7 +27,7 @@ from tqdm import tqdm
 
 # Project imports
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from configs.default import Config, ModelConfig, TrainConfig, DataConfig
+from configs.default import Config, ModelConfig, TrainConfig, DataConfig, DATASET_INFO
 from models.gnn_moe_model import GNNMoEModel
 from data.datasets import DGDataset
 from utils.losses import GNNMoELoss
@@ -50,7 +50,7 @@ def parse_args():
 
     # Dataset
     parser.add_argument("--dataset", type=str, default="OfficeHome",
-                        choices=["PACS", "VLCS", "OfficeHome", "TerraIncognita", "DomainNet"])
+                        choices=list(DATASET_INFO.keys()))
     parser.add_argument("--data_dir", type=str, default="./data")
     parser.add_argument("--test_domain", type=int, default=0)
 
