@@ -8,7 +8,7 @@ Re-implementation of "GNN-MoE: Context-Aware Patch Routing using GNNs for Parame
 - **GNN-MoE modules**: Replace QKV projections in alternating encoder blocks
 - **Experts**: 4 Kronecker (PHM) adapters, Eq. 3: shared-slice rule matrices ⊗ low-rank factors, ranks r=[1,2,4,8], dphm=128
 - **Router**: GNN (GCN/GAT/SAGE) on inter-patch graph, MLP head, noisy gating (Eq. 8)
-- **Only trainable**: GNN routers + Kronecker experts + classification head — **1.82M params** (OfficeHome), matching the paper's 1.8M budget (see [docs/PARAM_ACCOUNTING.md](docs/PARAM_ACCOUNTING.md))
+- **Only trainable**: GNN routers + Kronecker experts + classification head 
 
 ## Setup
 
@@ -49,13 +49,9 @@ On Kaggle you can instead `gdown` your own mirror zips into `data/` and unzip
 `Real World`/`Real_World`). For **DomainNet** (~0.6M images) prefer attaching
 it as a Kaggle Dataset and pass `--data_dir /kaggle/input/<your-dataset>`.
 
-**Extra benchmarks (local data only — no downloader):** `CUB-DG` (200 bird
+**Extra benchmarks:** `CUB-DG` (200 bird
 classes; Art / Cartoon / Paint / Photo) and `Digits_DG` (10 digit classes;
-mnist / mnist_m / svhn / syn) are supported as long as the folders exist under
-`data/` in the same `<domain>/<class>/*.jpg` layout. Digits images (28×28)
-are upscaled to 224×224 by the standard transform pipeline. All tooling —
-`train.py`, `run_benchmark.py`, `run_ablation.py`, `make_figures.py` — accepts
-them like any other dataset:
+mnist / mnist_m / svhn / syn).
 
 ```bash
 python scripts/run_benchmark.py --dataset CUB-DG    --gnn_type GCN --graph_type full
@@ -163,7 +159,7 @@ Options: `--formats png pdf` (default both), `--eval_samples 2048`,
 
 ```bash
 # Cell 1 — code + deps
-!git clone https://github.com/<you>/GNN-MoE.git
+!git clone https://github.com/b28dbca4/GNN-MoE.git
 %cd GNN-MoE
 !bash setup_kaggle.sh
 !python scripts/sanity_check.py
@@ -233,8 +229,6 @@ gnn-moe/
 │   ├── losses.py            # Task loss + load-balancing loss (Eq. 10-11)
 │   ├── metrics.py           # Accuracy / expert-utilization tracking
 │   └── param_report.py      # Exact analytic parameter accounting + guards
-├── docs/
-│   └── PARAM_ACCOUNTING.md  # 1.8M budget reconstruction (for the report)
 ├── scripts/
 │   ├── download_data.py     # Dataset download (all 5 benchmarks)
 │   ├── run_benchmark.py     # Full benchmark runner (resume-safe)
@@ -276,7 +270,26 @@ gnn-moe/
 | CUB-DG (extra) | 200 | Art, Cartoon, Paint, Photo | 12 |
 | Digits_DG (extra) | 10 | mnist, mnist_m, svhn, syn | 12 |
 
-## Paper Results (GCN, avg accuracy — reference for the comparison figure)
+## Paper Results vs Re-implementation
 
 - PACS: 97.85% · VLCS: 83.6% · OfficeHome: 90.7% · TerraIncognita: 53.8% · DomainNet: 62.3%
 - **Average: 77.7%** — total 87.6M / trainable 1.8M params (this repo: 87.62M / 1.82M)
+
+| Dataset | `Re-implementation` |`Paper Results`|
+|---------|---------------------|----------------|
+| PACS | 97.15% | 97.85% |
+| VLCS | 81.74% | 83.6% |
+| OfficeHome | 90.28% | 90.7% |
+| TerraIncognita | 50.08% | 53.8% |
+| DomainNet | 60.82% | 62.3% |
+
+- **Average**: 76.41% (this repo) vs 77.7% (paper)
+
+## Extra benchmarks
+
+| Dataset | Accuracy |
+|---------|----------|
+| CUB-DG | 76.48% |
+| Digits_DG | 85.86% |
+
+## All results is saved in: [link](https://drive.google.com/drive/u/0/folders/1hG9TrpqvIY7Ysq-dbLGb7MyamayT6qw8)

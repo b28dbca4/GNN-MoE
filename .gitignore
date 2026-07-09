@@ -12,6 +12,11 @@ figures/
 docs/ 
 CUB-DG/
 Digits_DG/
+assets/
+main.nav 
+main.snm 
+make_slide_assets.py
+main.tex
 
 # C extensions
 *.so

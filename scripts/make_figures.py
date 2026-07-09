@@ -975,7 +975,7 @@ def main():
     p = argparse.ArgumentParser(description="Generate GNN-MoE report figures")
     p.add_argument("--output_dir", default="./outputs")
     p.add_argument("--figures_dir", default="./figures")
-    p.add_argument("--formats", nargs="+", default=["png", "pdf"])
+    p.add_argument("--formats", nargs="+", default=["png"])
     # Part B
     p.add_argument("--model-figures", action="store_true",
                    help="also generate checkpoint-based figures")
